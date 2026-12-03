@@ -10,12 +10,14 @@
  *      part. Both come from common/atmosphere.glsl.
  *   3. What leaves the surface toward the camera: Lambertian ground and cloud tops, the
  *      two-stream cloud/ground exchange, the sun glint off the sea (Cox & Munk), and on the
- *      night side the city lights (an emission that does not depend on the sun).
+ *      night side the city lights, which switch on town by town a little before sunset and off
+ *      a little after sunrise (cityLightsOn()), and twinkle while they are on
+ *      (cityLightTwinkleFactor).
  *   4. The observer (observerAdaptation): the eye adapts to the light around what it looks
  *      at, so the dim ground near the terminator is shown brighter than a single exposure would
- *      show it, and the city lights take over where it has adapted to the dark. This is the only
- *      step that is about perception rather than physics, and it only touches the light
- *      reflected by the surface and clouds, not the sun glint (the sun's own image).
+ *      show it, and the night texture's dark ground takes over where it has adapted to the dark.
+ *      This is the only step that is about perception rather than physics, and it only touches
+ *      the light reflected by the surface and clouds, not the sun glint (the sun's own image).
  *   5. The air between the surface and the camera (scatterAlong): the surface's light is
  *      attenuated, and sunlight scattered by that air is added. This is the haze that whitens
  *      toward the limb and the blue over the ocean. The same function draws the glow beyond the
@@ -47,7 +49,12 @@ uniform float nightCloudLight;    // brightness of cloud on the night side (moon
 uniform float twilightAdaptation; // how far the eye brightens dim, low-sun ground (0 = one fixed exposure)
 uniform float adaptationKnee;     // illumination (fraction of the overhead sun's) above which the eye doesn't adapt
 uniform float nightAdaptationLevel; // illumination at which the view is half day- and half night-adapted
-uniform float time;
+uniform float cityLightsOnMu;     // sine of the sun's elevation below which the city lights are on
+uniform float cityLightTwinkle;   // how much the city lights' brightness wavers (0 = steady)
+uniform vec2 cityLightTime;       // the time coordinate of each octave of their twinkle (earth.js: update())
+uniform sampler2D cityLightBlobs; // where each texel's lights go by the sun: their blob's center (cityLightsOn())
+uniform bool showCityLightBlobs;  // false until cityLightBlobs has loaded
+uniform vec3 earthSunDirection;   // unit vector toward the sun in the Earth's own frame (the mesh's object space)
 uniform float retinaStrength;     // the old retinaEffect(), now computed once per frame in earth.js
 
 varying vec2 vUv;
@@ -76,6 +83,7 @@ float scatteringDepth(float reflectance) {
 }
 
 #include ../common/atmosphere.glsl;
+#include ../common/cityLights.glsl;
 
 // Where the view ray meets the true sphere. The mesh is a polygon: its triangles cut inside
 // the sphere, by up to ~8 km in the middle of a triangle edge with 64 segments, which is more
@@ -106,9 +114,10 @@ const vec3 LUMINANCE = vec3(0.2126, 0.7152, 0.0722);
  * p = twilightAdaptation (0 = a fixed exposure, 1 = everything shown as if in full daylight),
  * knee = adaptationKnee (no adaptation above it, so the sunlit disk is unchanged), and
  * A = nightAdaptationLevel, the darkest level the eye adapts to before it switches to the night
- * lights, which caps the gain. The night lights are shown with weight 1 / (1 + (E / A)^2): full
- * where E << A, half at E = A (with A = 1e-3, the sun about 2.5 degrees below the horizon), and
- * gone in daylight. The air's own light (in-scatter) is not adapted, so the haze and the glow
+ * side, which caps the gain. The night texture's dark ground (not its city lights, which switch on
+ * by the sun's elevation) is shown with weight 1 / (1 + (E / A)^2): full where E << A, half at
+ * E = A (with A = 1e-3, the sun about 2.5 degrees below the horizon), and gone in daylight. The
+ * air's own light (in-scatter) is not adapted, so the haze and the glow
  * beyond the limb stay as the physics gives them and meet at the edge of the disk. Nor is the
  * sun glint: it is an image of the sun itself, which the eye does not adapt to, and brightening
  * it by the twilight gain (about 10 with the sun 2 degrees up) made it a clipped orange blob.
@@ -122,6 +131,54 @@ vec2 observerAdaptation(vec3 irradiance) {
     float gain = max(pow((adaptationKnee + A) / (E + A), twilightAdaptation), 1.0);
     float ratio = E / A;
     return vec2(gain, 1.0 / (1.0 + ratio * ratio));
+}
+
+/* The city lights' twinkle: a factor on their brightness, from two octaves of tanoise
+ * (common/atmosphere.glsl) fixed to the Earth's surface, so the pattern turns with it. In the
+ * coarse octave a region several hundred km across brightens or dims together; in the fine one,
+ * about a city across, neighbouring cities waver apart. Both change in place, the fine one
+ * faster (cityLightTime). The noise is the logarithm of the factor, so the lights brighten by as
+ * much as they dim, in proportion.
+ * direction: the Earth-fixed direction of this pixel.
+ */
+const float CITY_LIGHT_GRAIN = 12.0;     // the coarse octave's cells per Earth radius (about 500 km)
+const float CITY_LIGHT_OCTAVE = 6.0;     // the fine octave's cells are this many times smaller
+const float CITY_LIGHT_CONTRAST = 1.5;   // range of the logarithm of the factor, at cityLightTwinkle 1
+
+float cityLightTwinkleFactor(vec3 direction) {
+    vec3 x = direction * CITY_LIGHT_GRAIN;
+    float noise = 0.4 * tanoise(x, cityLightTime.x)
+                + 0.6 * tanoise(CITY_LIGHT_OCTAVE * x, cityLightTime.y) - 0.5;
+    return exp(CITY_LIGHT_CONTRAST * cityLightTwinkle * noise);
+}
+
+/* Whether the city lights at texture coordinates uv are on (1) or off (0). They are on where the
+ * sun is below cityLightsOnMu, judged not at each pixel, which would switch them along a line
+ * beside the terminator, but at the center of the blob of lights the pixel is in. The lights are
+ * grouped into blobs ahead of time, about one per town or city (scripts/make_city_light_blobs.py),
+ * so each town's lights switch at once. Each texel of cityLightBlobs holds the low bytes of the
+ * column and row of its blob's center texel (its own, outside the blobs); the center is the
+ * nearest texel with those low bytes, as none is more than 127 texels away. Every pixel of a blob
+ * so finds the same center, and the same sun elevation there to the last bit.
+ * muSun: the cosine of the sun's zenith angle at this pixel, which the lights go by until the
+ * blobs have loaded.
+ */
+float cityLightsOn(vec2 uv, float muSun) {
+    if (!showCityLightBlobs) {
+        return step(muSun, cityLightsOnMu);
+    }
+    ivec2 size = textureSize(cityLightBlobs, 0);
+    ivec2 texel = min(ivec2(uv * vec2(size)), size - 1);
+    ivec2 low = ivec2(round(texelFetch(cityLightBlobs, texel, 0).rg * 255.0));
+    ivec2 center = texel + ((low - texel + 128) & 255) - 128;
+    center.x = (center.x + size.x) % size.x;    // across the antimeridian
+    // The center's direction, from its texture coordinates as SphereGeometry lays them out
+    // (the inverse of floePlaneToUv())
+    vec2 centerUv = (vec2(center) + 0.5) / vec2(size);
+    float longitude = 2.0 * PI * centerUv.x;
+    float latitude = PI * (centerUv.y - 0.5);
+    vec3 direction = vec3(-cos(longitude) * cos(latitude), sin(latitude), sin(longitude) * cos(latitude));
+    return step(dot(direction, earthSunDirection), cityLightsOnMu);
 }
 
 /* Sea ice floes. The concentration grids are 25 km, far coarser than the globe, so where the
@@ -481,7 +538,7 @@ void main() {
     // Both come from the air between the ground and the sun (along the horizon once the sun has
     // set, for the skylight), looked up once. The observer then adapts to that light
     // (observerAdaptation): dayGain brightens the dim ground near the terminator, and
-    // nightWeight brings in the city lights as it gets dark.
+    // nightWeight brings in the night texture's dark ground as it gets dark.
     vec2 sunColumns = airColumnsAt(0.0, max(muSun, 0.0));
     vec3 sunAtGround = muSun > 0.0 ? exp(-extinction(sunColumns)) : vec3(0.0);
     vec3 sky = skyIrradiance(muSun, sunColumns);
@@ -496,77 +553,51 @@ void main() {
 
     vec3 color = vec3(0.0);
 
-    // Night side, skipped where the lights are invisible (in daylight)
-    if (nightWeight > 1e-3) {
+    // The city lights are on where the sun is below cityLightsOnMu, a little above the horizon,
+    // over the center of their town (cityLightsOn()). They switch on and off all at once, as
+    // street lights on a light sensor do, rather than fading with the eye's adaptation as the
+    // rest of the night side does.
+    float lightsOn = cityLightsOn(vUv, muSun);
+
+    // Night side, skipped where neither the lights nor the dark ground show (in daylight)
+    if (nightWeight > 1e-3 || lightsOn > 0.0) {
         vec3 nightTexColor = textureGrad(nightTexture, vUv, uvDx, uvDy).rgb;
 
-        // Identify and animate city lights -- this effect is completely unrealistic but it
-        // makes the whole thing feel more alive
-        vec3 animatedNightTexColor = nightTexColor;
-
-        // Approximate color of city lights (slight yellow)
-        vec3 cityLightColor = vec3(1.0, 0.98, 0.85);
-        // Threshold for detecting city lights -- it's greater than 1 because the second step
-        // of scaling by brightness cuts down the effect a lot
-        float cityLightThreshold = 5.0;
-
-        // Calculate how close the pixel's color is to our target city light color
-        float colorDistance = length(normalize(nightTexColor) - normalize(cityLightColor));
-        float isCityLight = 1.0 - smoothstep(0.0, cityLightThreshold, colorDistance);
-
-        // Only animate pixels that are bright enough (not just dark areas that happen to match the color)
-        // if removing this later, lower the threshold a lot (to 0.1 or so)
-        float brightness = length(nightTexColor);
-        isCityLight *= step(0.2, brightness);
-
-        if (isCityLight > 0.0) {
-            // heartbeat
-            float globalPulse = 0.93 + 0.07 * sin(time * 6.0);
-            // conceals heartbeat by modulating the pulse with slow-moving circles
-            float regionalVariation = 0.85 + 0.15 * sin(vUv.x * 5.0 + time * 5.0) * cos(vUv.y* 5.0 + time * 5.0);
-            // high-frequency flicker, the sine wave pattern is noticeable when pixel peeping but looks good
-            // at a distance, lowering coefficient of time makes it slower, lower the final coefficient of
-            // randomOffset increases the spatial frequency
-            float randomOffset = fract(sin(dot(vUv, vec2(2.9898, 78.233)) * 4370.0));
-            float twinkling = 0.8 + 0.2 * sin(time * 20.0 + randomOffset * 4.28);
-
-            float animationFactor = globalPulse * twinkling * regionalVariation;
-
-            animatedNightTexColor = nightTexColor * animationFactor;
-            // the lights should tend to modulate brighter than darker, to suggest stray light reaching
-            // into space (hence why I'm multiplying by 1.2)
-            animatedNightTexColor = min(animatedNightTexColor * 1.2, vec3(1.0));
+        // The night texture is the dark ground with the city lights on top (common/cityLights.glsl).
+        // While the lights are on, their brightness wavers (cityLightTwinkleFactor).
+        vec3 lights = nightTexColor * cityLightShare(nightTexColor);
+        vec3 ground = nightTexColor - lights;
+        float twinkle = 1.0;
+        if (lightsOn > 0.0 && cityLightTwinkle > 0.0) {
+            twinkle = cityLightTwinkleFactor(normalize(vObjectNormal));
         }
 
         // Sea ice at night looks like the ice sheets do in the Black Marble: it covers that part
         // of the (nearly black) sea with the Black Marble's ice color, a little darker for loose
-        // floes, as on the day side. Like there, it never darkens anything, such as city lights
-        // or the ice shelves, which the Black Marble already draws as ice.
-        vec3 nightSurface = animatedNightTexColor;
-        vec3 seaIceNight = vec3(0.0);
+        // floes, as on the day side. Like there, it never darkens anything, such as the ice
+        // shelves, which the Black Marble already draws as ice.
         if (seaIce > 0.0) {
-            seaIceNight = blackMarbleIce(vUv.y >= 0.5) * seaIceBrightness;
-            nightSurface = max(nightSurface, mix(nightSurface, seaIceNight, seaIce));
+            vec3 seaIceNight = blackMarbleIce(vUv.y >= 0.5) * seaIceBrightness;
+            ground = max(ground, mix(ground, seaIceNight, seaIce));
         }
 
         // At night city lights shine up through the cloud once, and the cloud tops are barely lit.
         // The cloud passes 1 - R of the light on. The part that crosses it without being scattered
         // aside keeps the lights sharp; the rest spreads out sideways inside the cloud and leaves it
-        // as a soft glow (nightGlowTexture). Thin cloud leaves most lights sharp, and only the glow
-        // gets through thick cloud, or along the slanting view toward the limb. Clear sky skips
-        // the glow lookup altogether. The rest of the night surface, the ice sheets included, comes
-        // through cloud the same way, and so does the sea ice: the glow is made from the night
-        // texture, which has no sea ice, so the ice is put into it here too. Its floes are much
-        // larger than the glow's spread (cityLightSpread), so their glow is about the ice itself.
-        vec3 cityLights = nightSurface * viewTransmission;
-        if (cloudReflectance > 0.0) {
+        // as a soft glow (nightGlowTexture, made from the lights alone). Thin cloud leaves most
+        // lights sharp, and only the glow gets through thick cloud, or along the slanting view
+        // toward the limb. Clear sky, or lights that are off, skip the glow lookup altogether. The
+        // dark ground, sea ice included, is even enough over the glow's spread (cityLightSpread)
+        // that its glow would be about the ground itself, so the cloud only dims it.
+        vec3 cityLights = lights * viewTransmission;
+        if (cloudReflectance > 0.0 && lightsOn > 0.0) {
             float directTransmission = exp(-scatteringDepth(cloudReflectance) / max(muView, 0.1));
             vec3 glow = textureGrad(nightGlowTexture, vUv, uvDx, uvDy).rgb;
-            glow = max(glow, mix(glow, seaIceNight, seaIce));
-            cityLights = nightSurface * directTransmission
+            cityLights = lights * directTransmission
                 + glow * max(viewTransmission - directTransmission, 0.0);
         }
-        color = (cityLights + cloudReflectance * nightCloudLight * NIGHT_CLOUD_TINT) * nightWeight;
+        color = cityLights * (lightsOn * twinkle)
+            + (ground * viewTransmission + cloudReflectance * nightCloudLight * NIGHT_CLOUD_TINT) * nightWeight;
     }
 
     // Day side, skipped once twilight has faded out

@@ -60,7 +60,7 @@ uniform float airglowRedScale;      // its scale height (a Chapman layer)
 uniform vec3 airglowRedEmission;    // its light per scene unit of path at the peak
 uniform float airglowFade;          // sine of the sun's depression at which the airglow is at full strength
 uniform float airglowAdaptation;    // how far the eye has adapted to the dark: 0 with any of the day side in view (earth.js: nightView())
-uniform sampler2D airglowNoise;     // white noise for tanoise() (earth.js: createAirglowNoise())
+uniform sampler2D airglowNoise;     // white noise for tanoise(), which the city lights' twinkle uses too (earth.js: createAirglowNoise())
 uniform mat3 airglowMagneticFrame;  // turns a scene direction into the Earth's magnetic frame (y: the dipole axis, north)
 uniform vec3 airglowDusk;           // unit vector toward the point on the equator where the sun is setting
 uniform vec2 airglowRedTime;        // the time coordinate of each octave of the red layer's noise

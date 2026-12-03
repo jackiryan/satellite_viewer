@@ -88,10 +88,11 @@ function init() {
     // The Earth's textures, the star field and the default satellite groups are preloaded by
     // satellites.html, so these mostly pick up downloads that are already under way.
     earth = new Earth(scene, now);
-    // Clouds and sea ice load in the background and appear when ready; not awaited so they
-    // never hold up the scene
+    // Clouds, sea ice and the city light blobs load in the background and appear when ready;
+    // not awaited so they never hold up the scene
     earth.loadCloudTexture();
     earth.loadSeaIceTexture();
+    earth.loadCityLightBlobs();
     earth.initialize(interactiveLayer).catch((error) => {
         console.error('Failed to initialize the Earth:', error);
     });

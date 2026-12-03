@@ -95,6 +95,9 @@ const TANOISE_Z = [51, 111];
 const TANOISE_W = [103, 61];
 // The noise's second octave changes this many times faster than its first
 const AIRGLOW_RED_OCTAVE_RATE = 2.5;
+// Likewise for the city lights' twinkle (cityLightTwinkleFactor() in earthFragment.glsl), which
+// is made from the same noise texture
+const CITY_LIGHT_OCTAVE_RATE = 3;
 
 // Earth globe class to encapsulate all earth rendering functionality
 export class Earth {
@@ -237,11 +240,27 @@ export class Earth {
             // illumination (fraction of the overhead sun's) above which the eye doesn't adapt, so
             // the sunlit disk looks exactly as the physics gives it. 0.3 is the sun ~20 degrees up.
             adaptationKnee: 0.3,
-            // the illumination at which the view is half day- and half night-adapted: the city
-            // lights are at half brightness here, full well below it and gone well above it. It
-            // also caps how far the twilight is brightened. 1e-3 is the sun ~2.5 degrees below the
-            // horizon; larger values bring the lights in sooner (closer to the terminator).
+            // the illumination at which the view is half day- and half night-adapted: the night
+            // texture's dark ground (land, sea and ice; not the city lights, see cityLightsOnAngle)
+            // is at half brightness here, full well below it and gone well above it. It also caps
+            // how far the twilight is brightened. 1e-3 is the sun ~2.5 degrees below the horizon;
+            // larger values bring the ground in sooner (closer to the terminator).
             nightAdaptationLevel: 1e-3,
+
+            // ---- city lights (common/cityLights.glsl, earthFragment.glsl) ----
+            // sun elevation (degrees) below which the city lights are on, judged over the center
+            // of each town (loadCityLightBlobs()). A town's lights switch on all at once in the
+            // evening and off in the morning, as street lights on a light sensor do; above 0
+            // that is a little before sunset and after sunrise (the sun moves a degree in about
+            // 4 minutes)
+            cityLightsOnAngle: 2,
+            // how much the lights' brightness wavers while they are on: 0 = steady; at 1 it mostly
+            // stays within about 0.7 to 1.4 times the night texture's
+            cityLightTwinkle: 1,
+            // time (seconds, of real time rather than simulation time, so the lights don't race
+            // when the clock is sped up) the twinkle's regional pattern takes to change into a
+            // different one; the city-sized detail changes 3 times faster
+            cityLightTwinkleTime: 3,
             // how far city light spreads sideways inside cloud before it escapes (km, one standard
             // deviation of the glow). Real cloud spreads it over a few km to ten, which is about a
             // pixel at globe scale, so this is a little exaggerated; much more and neighbouring
@@ -522,6 +541,37 @@ export class Earth {
             if (this.earthMaterial) {
                 this.earthMaterial.uniforms.showSeaIce.value = false;
             }
+            return null;
+        }
+    }
+
+    // Load the blobs of city lights (scripts/make_city_light_blobs.py) in the background, as for
+    // clouds: until they arrive, or if they fail to load, the lights switch along the line where
+    // the sun is at cityLightsOnAngle rather than town by town (cityLightsOn() in
+    // earthFragment.glsl). Can be called before initialize() has finished.
+    async loadCityLightBlobs() {
+        const url = `${window.location.origin || '.'}/CityLightBlobs_2048x1024.webp`;
+        try {
+            // Each texel's two bytes are read exactly (texelFetch): no color conversion, no
+            // filtering, no mipmaps, and only the red and green channels on the GPU
+            const texture = await this.loadTexture(url,
+                { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }, 2, 1000);
+            texture.format = THREE.RGFormat;
+            texture.colorSpace = THREE.NoColorSpace;
+            texture.generateMipmaps = false;
+            texture.minFilter = THREE.NearestFilter;
+            texture.magFilter = THREE.NearestFilter;
+            texture.needsUpdate = true;
+
+            await this.materialReady;
+            this.scene.renderer?.initTexture(texture);
+
+            const uniforms = this.earthMaterial.uniforms;
+            uniforms.cityLightBlobs.value = texture;
+            uniforms.showCityLightBlobs.value = true;
+            return texture;
+        } catch (error) {
+            console.error('Failed to load the city light blobs:', error);
             return null;
         }
     }
@@ -908,6 +958,7 @@ export class Earth {
             airglowRedBrightness: () => this.applyAirglow(),
             airglowRedColor: () => this.applyAirglow(),
             seaIceColor: () => uniforms.seaIceColor.value.set(value),
+            cityLightsOnAngle: () => { uniforms.cityLightsOnMu.value = Math.sin(THREE.MathUtils.degToRad(value)); },
             cloudShadowHeight: () => { uniforms.cloudShadowHeight.value = value * this.parameters.radius / 6371; }
         };
         if (setters[name]) {
@@ -948,7 +999,14 @@ export class Earth {
                 seaIceFloeScale: new THREE.Uniform(2 * 6371 / this.parameters.seaIceFloeSize),
                 windSpeed: new THREE.Uniform(this.parameters.windSpeed),
                 glintBrightness: new THREE.Uniform(this.parameters.glintBrightness),
-                time: new THREE.Uniform(0.0),
+                cityLightsOnMu: new THREE.Uniform(Math.sin(THREE.MathUtils.degToRad(this.parameters.cityLightsOnAngle))),
+                cityLightTwinkle: new THREE.Uniform(this.parameters.cityLightTwinkle),
+                // set by update()
+                cityLightTime: new THREE.Uniform(new THREE.Vector2()),
+                earthSunDirection: new THREE.Uniform(new THREE.Vector3(0, 0, 1)),
+                // set by loadCityLightBlobs() once the texture has arrived
+                cityLightBlobs: new THREE.Uniform(null),
+                showCityLightBlobs: new THREE.Uniform(false),
                 // set in onBeforeRender below
                 retinaStrength: new THREE.Uniform(0.0),
                 // made from the night texture the first time the globe is drawn (bakeNightGlow)
@@ -1009,9 +1067,9 @@ export class Earth {
     }
 
     // City lights under cloud become soft glows (see nightGlowFragment.glsl). The glow is the
-    // night texture blurred by cityLightSpread, which never changes, so it is drawn once, the first
-    // time the globe is rendered, and the Earth shader reads one texel of it per pixel under cloud.
-    // Set this.nightGlow.needsUpdate = true after changing cityLightSpread to redraw it.
+    // night texture's lights blurred by cityLightSpread, which never changes, so it is drawn once,
+    // the first time the globe is rendered, and the Earth shader reads one texel of it per pixel
+    // under cloud. Set this.nightGlow.needsUpdate = true after changing cityLightSpread to redraw it.
     createNightGlow() {
         const material = new THREE.ShaderMaterial({
             uniforms: {
@@ -1148,8 +1206,17 @@ export class Earth {
         const sunDirection = getSunPointingAngle(currentDate);
         this.atmosphereUniforms.sunDirection.value.copy(sunDirection);
         this.updateAirglow(currentDate, siderealTime, sunDirection);
+        // The city lights go by the sun over their town's center, which is fixed to the Earth,
+        // so they need the sun's direction with the Earth's turn taken out
+        this.earthMaterial.uniforms.earthSunDirection.value.copy(sunDirection)
+            .applyAxisAngle(EARTH_AXIS, -siderealTime);
 
-        this.earthMaterial.uniforms.time.value = performance.now() * 0.001;
+        // The city lights twinkle by the wall clock, wrapped and offset as the airglow's noise is
+        // (updateAirglow())
+        const twinkleTime = performance.now() / 1000 / this.parameters.cityLightTwinkleTime;
+        this.earthMaterial.uniforms.cityLightTime.value.set(
+            twinkleTime % TANOISE_SIZE,
+            (twinkleTime * CITY_LIGHT_OCTAVE_RATE + 0.5) % TANOISE_SIZE);
 
         // Update sun helper if present
         if (this.sunHelper) {
@@ -1240,6 +1307,8 @@ function createAirglowNoise() {
 // Scratch vectors for nightView(), which runs every frame
 const scratchPosition = new THREE.Vector3();
 const scratchDirection = new THREE.Vector3();
+// The axis the globe turns about (its rotation.y is the sidereal time)
+const EARTH_AXIS = new THREE.Vector3(0, 1, 0);
 
 // Free a texture's GPU memory and, for one loaded with ImageBitmapLoader, its decoded image
 function disposeTexture(texture) {

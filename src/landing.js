@@ -34,10 +34,11 @@ await init().then(async () => {
     await initSky({ sceneObj: scene }).then((sky) => {
         skybox = sky;
     });
-    // Clouds and sea ice load in the background and appear when ready; not awaited so they never
-    // hold up the scene
+    // Clouds, sea ice and the city light blobs load in the background and appear when ready; not
+    // awaited so they never hold up the scene
     earth.loadCloudTexture();
     earth.loadSeaIceTexture();
+    earth.loadCityLightBlobs();
     requestAnimationFrame(animate);
 });
 

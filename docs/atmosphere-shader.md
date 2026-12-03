@@ -19,10 +19,11 @@ Every pixel of the disk is built in the same five steps, in this order:
    only the direct part.
 3. **What leaves the surface toward the camera.** Lambertian ground and cloud tops, the
    two-stream exchange between a cloud and the ground under it, the sun glint off the sea,
-   and on the night side the city lights.
+   and on the night side the city lights, which switch on all at once a little before sunset
+   and twinkle while they are on.
 4. **The observer** (`observerAdaptation`). The eye adapts to the light around what it looks
-   at, so the dim ground near the terminator is brightened, and the city lights fade in as it
-   adapts to the dark. This is the one step that models perception rather than physics, and it
+   at, so the dim ground near the terminator is brightened, and the night texture's dark ground
+   fades in as it adapts to the dark. This is the one step that models perception rather than physics, and it
    only touches the light reflected by the surface and clouds, never the air's or the sun
    glint's.
 5. **The air between the surface and the camera** (`scatterAlong`). The surface's light is
@@ -388,7 +389,9 @@ gain        = max(((adaptationKnee + A) / (E + A)) ^ twilightAdaptation, 1)
 nightWeight = 1 / (1 + (E / A)^2)                    A = nightAdaptationLevel
 ```
 
-The night lights (and night-side cloud) are drawn with `nightWeight`. The air's own light is
+The night texture's dark ground (black sea, dark land, the ice sheets) and night-side cloud are
+drawn with `nightWeight`. Its city lights are not: they switch on by the sun's elevation (see
+`cityLightsOnAngle` below). The air's own light is
 not adapted, so the haze and the limb glow stay exactly as the physics gives them and still meet
 at the edge of the disk. Nor is the sun glint: it is an image of the sun itself, which the eye
 does not adapt to. (With the gain on it, the glint over the last few degrees before the
@@ -404,13 +407,13 @@ this table):
 | one exposure (`twilightAdaptation: 0`) | 166 | 92 | 43 | 16 | 4 | 2 | 1 | 0 |
 | default (`0.8`) | 166 | 130 | 113 | 93 | 68 | 52 | 36 | 12 |
 | gain | 1 | 2.1 | 6.8 | 21 | 49 | 67 | 81 | 93 |
-| night lights | 0 | 0 | 0 | 3% | 37% | 75% | 94% | 100% |
+| night ground | 0 | 0 | 0 | 3% | 37% | 75% | 94% | 100% |
 
 **`twilightAdaptation`** (`0.8`). How far dim ground near the terminator is brightened: `0`
 is a single fixed exposure (the physical falloff, black around the terminator), `1` shows
 everything as in full daylight down to `nightAdaptationLevel`, which is close to the original
 shader, which drew the day side at full brightness to the terminator. With `0.8` the clouds
-stay visible to about 5° past the terminator, where the night lights have come up. `0.6` gives
+stay visible to about 5° past the terminator, where the night side has come up. `0.6` gives
 a darker twilight band; `0.4` a more photographic look.
 
 **`adaptationKnee`** (`0.3`). The illumination above which the eye doesn't adapt, so the
@@ -419,18 +422,59 @@ sunlit disk is exactly as the physics gives it. `0.3` is the sun about 20° up. 
 frame); lower it to confine the effect to the terminator.
 
 **`nightAdaptationLevel`** (`1e-3`). The illumination at which the view is half day-adapted
-and half night-adapted: the city lights are at half brightness here (the sun about 2.5° below
-the horizon with the defaults), full well below it, invisible in daylight. It also caps the
-gain, at `((knee + A) / A) ^ twilightAdaptation` (96 with the defaults), so it sets how far
-into twilight the clouds stay visible. `3e-3` brings the lights in at about −1°, right behind
-the terminator; `3e-4` holds them back to about −4° and lets the twilit clouds go a little
-further.
+and half night-adapted: the night texture's dark ground is at half brightness here (the sun
+about 2.5° below the horizon with the defaults), full well below it, invisible in daylight. It
+also caps the gain, at `((knee + A) / A) ^ twilightAdaptation` (96 with the defaults), so it
+sets how far into twilight the clouds stay visible. `3e-3` brings the ground in at about −1°,
+right behind the terminator; `3e-4` holds it back to about −4° and lets the twilit clouds go a
+little further.
 
-**`cityLightSpread`** (`12` km). Unchanged: the blur of lights under cloud.
+### City lights
+
+The Black Marble is the ground at night with the city lights on top of it, and the shader takes
+them apart (`common/cityLights.glsl`): the ground is never brighter than the ice sheets
+(luminance about 0.033), so everything above 0.04 is counted as light. The ground fades in with
+the eye's adaptation, as above; the lights instead switch on and off like street lights, town
+by town.
+
+The towns are found ahead of time by `scripts/make_city_light_blobs.py`, which groups the
+lights in the 8192-wide night texture into blobs on a 2048 x 1024 grid (about 20 km a texel):
+it floods the lit texels from the brightest down, starting a blob at each peak, and keeps two
+blobs apart where they meet only if the dip between them is under half the dimmer one's peak,
+so neighbouring towns stay separate while a city and its suburbs are one. There are about
+13,000, from single villages to metropolitan areas such as New York, the Nile delta or the Pearl
+River Delta. `static/CityLightBlobs_2048x1024.webp` holds, for each texel, the low bytes of the
+column and row of its blob's center (lossless, as the bytes must arrive exactly; 111 KiB, and
+4 MB on the GPU as two channels). It loads in the background after the globe appears, like the
+clouds; until it has, the lights switch along the line where the sun is at
+`cityLightsOnAngle` instead. Rerun the script after changing the night texture or
+`NIGHT_GROUND_LEVEL`.
+
+**`cityLightsOnAngle`** (`2`°). The sun's elevation below which the lights are on, judged over
+the center of each town: a town's lights, and their glow under cloud, come on all at once (a
+step, not a fade) when the sun over its center sinks below this, a little before sunset, and go
+off when it climbs back past it, a little after sunrise. The sun moves a degree in about 4
+minutes, so the edge of the lit area advances town by town, a ragged line rather than one
+beside the terminator. `0` switches them at sunset; negative values hold them back into
+twilight.
+
+**`cityLightTwinkle`** (`1`). How much the lights' brightness wavers while they are on: two
+octaves of the same tanoise as the red airglow, fixed to the ground, in which regions several
+hundred km across brighten and dim together and neighbouring cities waver apart. The noise is
+the logarithm of the brightness, so they brighten as much as they dim; at `1` they mostly stay
+within about 0.7 to 1.4 times the texture's brightness. `0` holds them steady.
+
+**`cityLightTwinkleTime`** (`3` s). How long the regional pattern takes to change into a
+different one; the city-sized detail changes three times as fast. It runs on real time, not the
+simulation clock, so it doesn't race when the clock is sped up.
+
+**`cityLightSpread`** (`12` km). Unchanged: the blur of lights under cloud, now made from the
+lights alone, without the dark ground (which is even enough that its own glow would be about
+itself).
 
 The old `dayColor`, `twilightColor` and the 18° "twilight" that kept the day texture lit past
-the terminator are gone, and so is `nightFadeAngle`: the night lights now fade in by how dark
-the ground is, not by a fixed angle.
+the terminator are gone, and so is `nightFadeAngle`: the dark ground now fades in by how dark
+the ground is, not by a fixed angle, and the city lights switch at `cityLightsOnAngle`.
 
 ### Sea surface
 
@@ -472,7 +516,11 @@ linear setting.
   adaptationKnee: 1`.
 - **The terminator too hard**: `skylight: 1.5` lifts the last few degrees; the width of the
   reddening is set by the air (`rayleighDepth`), not by a parameter.
-- **Night lights starting too late or too early**: `nightAdaptationLevel` (larger = sooner).
+- **City lights switching on too late or too early**: `cityLightsOnAngle` (larger = sooner).
+  For the dark night side coming in too late or too early: `nightAdaptationLevel` (larger =
+  sooner).
+- **The city lights' twinkle too strong or too busy**: `cityLightTwinkle: 0.5`, or a longer
+  `cityLightTwinkleTime`; `cityLightTwinkle: 0` turns it off.
 - **Clouds on the night side too faint**: `nightCloudLight: 0.05` (a moonlit look).
 - **The airglow too strong or a distraction**: halve `airglowBrightness`,
   `airglowSodiumBrightness` and `airglowRedBrightness`, or set all three to `0` to turn it

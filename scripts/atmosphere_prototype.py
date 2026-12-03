@@ -373,7 +373,7 @@ def twilight_table(p=P, reflectance=0.7, elevations=(30, 10, 3, 0, -2, -3, -4, -
     """The table in docs/atmosphere-shader.md: against the sun's elevation (degrees), a cloud's
     displayed brightness (8-bit sRGB of the luminance of a cloud of the given reflectance, at the
     renderer's exposure, leaving out the air in front of it) with one exposure and with the
-    observer's adaptation, the adaptation gain, and the night lights' weight."""
+    observer's adaptation, the adaptation gain, and the weight of the night texture's dark ground."""
     mu0 = np.sin(np.radians(np.array(elevations, float)))
     t_sun, sky = ground_light(mu0, p)
     irradiance = t_sun * np.maximum(mu0, 0)[:, None] + sky
@@ -385,7 +385,7 @@ def twilight_table(p=P, reflectance=0.7, elevations=(30, 10, 3, 0, -2, -3, -4, -
         'one exposure': shown(1.0),
         'adapted': shown(gain),
         'gain': [round(float(g), 1) for g in gain],
-        'night lights': [f'{w:.0%}' for w in night],
+        'night ground': [f'{w:.0%}' for w in night],
     }
 
 
