@@ -2,7 +2,9 @@
 import * as THREE from 'three';
 import gstime from './gstime.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { populateButtonGroup, setButtonState } from './buttonGroup.js';
+import { populateButtonGroup, setButtonState, showGroup } from './buttonGroup.js';
+import { initSatelliteSearch } from './satelliteSearch.js';
+import { SelectionTracker } from './selectionTracker.js';
 import { loadGltfGeometry } from './gltfGeometry.js';
 import { SatelliteGroupMap } from './satelliteGroupMap.js';
 import { initSky } from './skybox.js';
@@ -14,7 +16,7 @@ import { HoverIntentHandler } from './hoverIntentHandler.js';
 import { markFrame } from './perfMarks.js';
 
 let camera, controls, scene, renderer, stats;
-let earth, moon, skybox, groupMap;
+let earth, moon, skybox, groupMap, selectionTracker;
 
 // Determine the initial rotation of the Earth based on the current sidereal time
 const now = new Date(); // Get current time
@@ -133,6 +135,11 @@ async function initSatellites() {
         // at least when a touchpad peripheral is used, so I will leave this behavior in
         // unconditionally
         const hoverHandler = new HoverIntentHandler(renderer, scene, camera, groupMap);
+
+        selectionTracker = new SelectionTracker(renderer, scene, camera, controls, groupMap);
+        window.addEventListener('selectSatellite', onSatelliteSelected, false);
+        window.addEventListener('deselectSatellite', onSatelliteDeselected, false);
+        initSatelliteSearch();
     });
 }
 
@@ -342,6 +349,25 @@ function onGroupHidden(event) {
     groupMap.hideGroup(groupUrl);
 }
 
+/* Selected satellite event handlers (Search bar, Satellites menu) */
+
+// A satellite picked in the search bar, or in the Satellites menu's list of selected
+// satellites: select it, or have the tooltip follow it again, and turn the camera to it
+async function onSatelliteSelected(event) {
+    const { groupUrl, satId } = event.detail;
+    // A satellite is only in the scene while its group is shown, so turn the group on.
+    // Selecting waits for the group to load, if it hasn't been shown before.
+    showGroup(groupUrl);
+    if (await groupMap.selectSatellite(groupUrl, satId)) {
+        selectionTracker.flyTo();
+    }
+}
+
+function onSatelliteDeselected(event) {
+    const { groupUrl, satId } = event.detail;
+    groupMap.deselectSatellite(groupUrl, satId);
+}
+
 function fitCameraToObject(camera, object, offset) {
 
     offset = offset || 1.25;
@@ -409,6 +435,10 @@ function animate() {
     }
 
     controls.update();
+    // after the controls, so the label follows the camera without lagging a frame behind
+    if (selectionTracker !== undefined) {
+        selectionTracker.update();
+    }
     stats.update();
 
     renderer.render(scene, camera);

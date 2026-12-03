@@ -5,12 +5,28 @@ import { OrbitManager } from './orbitManager';
 import { MessageBroker } from './messageBroker';
 import { WorkerPool } from './workerPool';
 
+function selectionKey(groupUrl, satId) {
+    return `${groupUrl}#${satId}`;
+}
+
 export class SatelliteGroupMap {
     constructor(scene, geo, layer, clock) {
         this.scene = scene;
         this.layer = layer;
 
         this.map = new Map();
+
+        // The selected satellites, in the order they were selected, as { groupUrl, satId, name }
+        // by selectionKey (see "Selection" below)
+        this.selected = new Map();
+        // The selected satellite the tooltip follows, or null
+        this.followed = null;
+        // The latest call to selectSatellite, which is the one the tooltip follows
+        this.latestSelect = null;
+        // Callbacks waiting for a group to be displayed, by group url (see whenDisplayed)
+        this.displayWaiters = new Map();
+        // scratch vector for getSatelliteOrbitNormal
+        this._heading = new THREE.Vector3();
 
         // This is a base size, the geometry will be scaled relative to the distance from Earth
         // farther objects are larger (at least up to a maxScale defined in satelliteWorker.js)
@@ -211,7 +227,23 @@ export class SatelliteGroupMap {
             groupObj.mesh.computeBoundingSphere();
             this.scene.add(groupObj.mesh);
             groupObj.orbitManager.showOrbits();
+
+            this.displayWaiters.get(groupUrl)?.forEach((resolve) => resolve());
+            this.displayWaiters.delete(groupUrl);
         }
+    }
+
+    // Resolves once the group's satellites are in the scene, which can take a while for a
+    // group that was never shown: its entities have to be downloaded and sent to a worker
+    whenDisplayed(groupUrl) {
+        if (this.groupDisplayed(groupUrl)) {
+            return Promise.resolve();
+        }
+        return new Promise((resolve) => {
+            const waiting = this.displayWaiters.get(groupUrl) ?? [];
+            waiting.push(resolve);
+            this.displayWaiters.set(groupUrl, waiting);
+        });
     }
 
     hideGroup(groupUrl) {
@@ -262,9 +294,108 @@ export class SatelliteGroupMap {
         group.orbitManager.showOrbit(etIid, options);
     }
 
-    toggleOrbit(etGroup, etIid) {
-        const group = this.map.get(etGroup);
-        group.orbitManager.toggleOrbit(etIid);
+    /* Selection
+     *
+     * Satellites are selected by clicking them, or from the search bar. A selected satellite's
+     * orbit is pinned, and the Satellites menu lists it. The tooltip follows the satellite
+     * selected last (see selectionTracker.js), until another one is selected or hovered over.
+     * Every change to the list is announced with a 'selectionChanged' event, which carries it.
+     */
+
+    // Select a satellite, or have the tooltip follow it again if it's selected already. The
+    // group has to be displayed (or about to be) for the satellite to be in the scene, so this
+    // waits for it. Returns whether the tooltip follows the satellite: it doesn't if another
+    // was selected while the group loaded.
+    async selectSatellite(groupUrl, satId) {
+        const request = {};
+        this.latestSelect = request;
+        // Only wait if there's something to wait for, so that clicking a satellite has
+        // selected it by the time this returns
+        if (!this.groupDisplayed(groupUrl)) {
+            await this.whenDisplayed(groupUrl);
+        }
+        const key = selectionKey(groupUrl, satId);
+        if (!this.selected.has(key)) {
+            const group = this.map.get(groupUrl);
+            group.orbitManager.pinOrbit(satId, { color: group.mesh.material.color });
+            this.selected.set(key, { groupUrl, satId, name: group.names[satId] });
+            this.announceSelection();
+        }
+        if (this.latestSelect !== request) {
+            return false;
+        }
+        this.followed = this.selected.get(key);
+        return true;
+    }
+
+    deselectSatellite(groupUrl, satId) {
+        const key = selectionKey(groupUrl, satId);
+        const selection = this.selected.get(key);
+        if (selection === undefined) {
+            return;
+        }
+        this.selected.delete(key);
+        if (this.followed === selection) {
+            this.followed = null;
+        }
+        this.map.get(groupUrl).orbitManager.unpinOrbit(satId);
+        this.announceSelection();
+    }
+
+    // Clicking a satellite selects it, or deselects it if it's selected
+    toggleSelection(groupUrl, satId) {
+        if (this.isSelected(groupUrl, satId)) {
+            this.deselectSatellite(groupUrl, satId);
+        } else {
+            this.selectSatellite(groupUrl, satId);
+        }
+    }
+
+    isSelected(groupUrl, satId) {
+        return this.selected.has(selectionKey(groupUrl, satId));
+    }
+
+    isFollowed(groupUrl, satId) {
+        return this.followed?.groupUrl === groupUrl && this.followed.satId === satId;
+    }
+
+    // The tooltip stops following the selected satellite, as when another one is hovered over
+    unfollow() {
+        this.followed = null;
+    }
+
+    announceSelection() {
+        window.dispatchEvent(new CustomEvent('selectionChanged', { detail: [...this.selected.values()] }));
+    }
+
+    // Copies the satellite's position in the scene into target and returns it, or returns
+    // null if its group isn't displayed or the worker has no valid position for it
+    getSatellitePosition(groupUrl, satId, target) {
+        const group = this.map.get(groupUrl);
+        if (group === undefined || !group.displayed) {
+            return null;
+        }
+        const a = group.mesh.instanceMatrix.array;
+        const o = satId * 16;
+        const x = a[o + 12], y = a[o + 13], z = a[o + 14];
+        // the worker zeroes the matrix of a satellite with no valid position
+        if ((x === 0 && y === 0 && z === 0) || !Number.isFinite(x + y + z)) {
+            return null;
+        }
+        return target.set(x, y, z);
+    }
+
+    // Copies a normal of the plane the satellite orbits in into target and returns it (its sign
+    // is arbitrary), or returns null as getSatellitePosition does
+    getSatelliteOrbitNormal(groupUrl, satId, target) {
+        if (this.getSatellitePosition(groupUrl, satId, target) === null) {
+            return null;
+        }
+        const a = this.map.get(groupUrl).mesh.instanceMatrix.array;
+        const o = satId * 16;
+        // the third column of the matrix is along the velocity (times the scale)
+        target.cross(this._heading.set(a[o + 8], a[o + 9], a[o + 10]));
+        return target.lengthSq() > 0 ? target.normalize() : null;
     }
 
     async onMouseOff() {
