@@ -7,8 +7,9 @@
  * Active, Debris), but the server lets the browser cache these files, so a group turned on
  * afterwards doesn't download its file again. Suggestions appear as the groups arrive.
  *
- * Picking a suggestion dispatches a 'selectSatellite' event, handled in viewer.js, which
- * selects the satellite: it's added to the Satellites menu and the tooltip follows it.
+ * Picking a suggestion empties the search bar and dispatches a 'selectSatellite' event, handled
+ * in viewer.js, which selects the satellite: it's added to the Satellites menu and the tooltip
+ * follows it.
  */
 
 // Same as the default material in satelliteGroupMap.js, used for groups without a baseColor
@@ -362,7 +363,8 @@ function setQuery(text) {
 
 function choose(match) {
     const { satellite } = match;
-    setQuery(satellite.name);
+    // the satellite is listed in the Satellites menu, so leave the search bar ready for the next
+    setQuery('');
     setPanelOpen(false);
     // gets the on-screen keyboard out of the way of the scene on phones
     input.blur();
