@@ -33,7 +33,10 @@ export class OrbitManager {
             const orbit = this.orbits.get(satId);
             if (orbit.isAnimating !== 1) {
                 const obj3D = await orbit.hideOrbit(animate);
-                this.scene.remove(obj3D);
+                // it may have been shown again while it animated out
+                if (!orbit.displayed) {
+                    this.scene.remove(obj3D);
+                }
             }
         }
     }
@@ -76,11 +79,28 @@ export class OrbitManager {
         }
     }
 
-    toggleOrbit(satId) {
-        if (this.orbits.has(satId)) {
-            const persistState = this.orbits.get(satId).persist;
-            this.orbits.get(satId).persist = !persistState;
-            this.updateHover(satId);
+    // Show an orbit and pin it, so it stays up when the pointer moves off its satellite.
+    // The pinned orbits are those of the selected satellites (see SatelliteGroupMap).
+    pinOrbit(satId, options = {}) {
+        if (!this.orbits.has(satId)) {
+            this.orbits.set(satId, new OrbitTrack(options));
+        }
+        const orbit = this.orbits.get(satId);
+        orbit.persist = true;
+        if (!orbit.displayed) {
+            this.scene.add(orbit.showOrbit());
+        }
+    }
+
+    // Unpin an orbit, which hides it unless the pointer is over its satellite
+    unpinOrbit(satId) {
+        const orbit = this.orbits.get(satId);
+        if (orbit === undefined) {
+            return;
+        }
+        orbit.persist = false;
+        if (this.currentHover !== satId) {
+            this.hideOrbit(satId, true);
         }
     }
 

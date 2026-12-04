@@ -1,22 +1,18 @@
+/* buttonGroup.js - the Satellites menu, which drops down from the "Satellites" button in the
+ * header (see the "Satellites menu" section of main.css). It lists the selected satellites, if
+ * there are any, then has a button for each satellite group, which shows or hides the group.
+ */
 const buttonContainer = document.querySelector('.button-flex');
-const computedStyle = window.getComputedStyle(buttonContainer);
-const paddingLeft = parseInt(computedStyle.getPropertyValue('padding-left'), 10);
-const paddingRight = parseInt(computedStyle.getPropertyValue('padding-right'), 10);
-// these are the div containers that encapsulate the inline svg buttons
-const navarrowLeft = document.getElementById('navarrow-left');
-const navarrowRight = document.getElementById('navarrow-right');
-// these are the actual inline svg elements that are user clickable
-const arrowIconLeft = document.getElementById('arrowicon-left');
-const arrowIconRight = document.getElementById('arrowicon-right');
 
-// Narrow screens: the "Groups" button that replaces the strip, and the drawer it opens
-// (see the "Group drawer" section of main.css)
+// The "Satellites" button and the menu it opens
 const groupToggle = document.getElementById('group-toggle');
 const groupCountBadge = document.getElementById('group-count');
 const groupDrawer = document.getElementById('group-drawer');
 const groupSummary = document.getElementById('group-summary');
 const drawerBackdrop = document.getElementById('group-drawer-backdrop');
 const drawerClose = document.getElementById('group-drawer-close');
+const selectedSection = document.getElementById('selected-section');
+const selectedList = document.getElementById('selected-list');
 
 // Same as the default material in satelliteGroupMap.js, used for groups without a baseColor
 const defaultGroupColor = '#c4a484';
@@ -37,6 +33,10 @@ const flagSizes = {
 };
 const defaultFlagSize = [20, 13];
 
+// The groups by entities url, for the colors of the selected satellites
+const groupsByUrl = new Map();
+let selectedCount = 0;
+
 
 export async function populateButtonGroup(defaultGroups) {
     const baseUrl = window.location.origin;
@@ -56,20 +56,22 @@ export async function populateButtonGroup(defaultGroups) {
 
     populateButtons(buttonGroups, defaultGroups);
     initGroupDrawer();
-    checkOverflow();
 }
 
 function populateButtons(groups, defaultGroups) {
     const container = document.querySelector('.button-flex');
 
     groups.forEach(group => {
+        groupsByUrl.set(group.entitiesUrl, group);
+
         const button = document.createElement('div');
         button.className = 'toggle-button off'; // Default to 'off' state
+        button.dataset.entities = group.entitiesUrl;
         button.setAttribute('role', 'button');
         button.setAttribute('aria-pressed', 'false');
         button.tabIndex = 0;
 
-        // The color swatch and satellite count are only displayed in the drawer
+        // The color the group's satellites are drawn in, so the menu doubles as a legend
         const swatch = document.createElement('span');
         swatch.className = 'group-swatch';
         swatch.style.backgroundColor = group.color;
@@ -110,10 +112,7 @@ function populateButtons(groups, defaultGroups) {
             toggleButtonState(button, group.entitiesUrl);
         }
     });
-    updateGroupCount();
-
-    addButtonGroupGrab();
-    addOverflowBehavior();
+    updateCounts();
 }
 
 async function toggleButtonState(button, entitiesUrl) {
@@ -128,6 +127,19 @@ async function toggleButtonState(button, entitiesUrl) {
     }
 }
 
+// Turn a group on, as clicking its button would, unless it is on already. Used to show a
+// satellite picked in the search bar or the list of selected satellites.
+export function showGroup(entitiesUrl) {
+    for (const button of buttonContainer.children) {
+        if (button.dataset.entities === entitiesUrl) {
+            if (!button.classList.contains('on')) {
+                toggleButtonState(button, entitiesUrl);
+            }
+            return;
+        }
+    }
+}
+
 export function setButtonState(button, state) {
     if (state) {
         button.classList.add('on');
@@ -137,25 +149,71 @@ export function setButtonState(button, state) {
         button.classList.add('off');
     }
     button.setAttribute('aria-pressed', String(state));
-    updateGroupCount();
+    updateCounts();
 }
 
-// Show how many groups are on, on the "Groups" button and at the top of the drawer
-function updateGroupCount() {
+// Show how many satellites are selected on the "Satellites" button, and that and how many
+// groups are on at the top of the menu
+function updateCounts() {
     const total = buttonContainer.querySelectorAll('.toggle-button').length;
     const shown = buttonContainer.querySelectorAll('.toggle-button.on').length;
-    groupCountBadge.textContent = String(shown);
-    groupCountBadge.classList.toggle('none', shown === 0);
-    groupSummary.textContent = `${shown} of ${total} shown`;
-    groupToggle.setAttribute('aria-label', `Satellite groups, ${shown} of ${total} shown`);
+    const groups = `${shown} of ${total} groups shown`;
+    groupCountBadge.textContent = selectedCount > 0 ? String(selectedCount) : '';
+    groupSummary.textContent = selectedCount > 0 ? `${selectedCount} selected · ${groups}` : groups;
+    groupToggle.setAttribute('aria-label', `Satellites, ${selectedCount} selected, ${groups}`);
 }
 
-/* Group drawer (narrow screens) */
-function isDrawerMode() {
-    // main.css only displays the "Groups" button below its breakpoint
-    return window.getComputedStyle(groupToggle).display !== 'none';
+/* Selected satellites, listed at the top of the menu in the order they were selected (see
+   "Selection" in satelliteGroupMap.js). Clicking one turns the camera to it and has the tooltip
+   follow it again; its x deselects it. */
+function renderSelected(satellites) {
+    selectedSection.hidden = satellites.length === 0;
+    selectedList.replaceChildren(...satellites.map(({ groupUrl, satId, name }) => {
+        const group = groupsByUrl.get(groupUrl);
+        const item = document.createElement('li');
+        item.className = 'selected-item';
+
+        const show = document.createElement('button');
+        show.type = 'button';
+        show.className = 'selected-show';
+        show.title = group ? `${name} · ${group.name}` : name;
+        show.addEventListener('click', () => {
+            // out of the way of the camera turning to the satellite
+            setGroupDrawerOpen(false);
+            window.dispatchEvent(new CustomEvent('selectSatellite', { detail: { groupUrl, satId } }));
+        });
+
+        const swatch = document.createElement('span');
+        swatch.className = 'group-swatch';
+        swatch.style.backgroundColor = group?.color ?? defaultGroupColor;
+        const label = document.createElement('span');
+        label.className = 'selected-name';
+        label.textContent = name;
+        show.append(swatch, label);
+
+        const remove = document.createElement('button');
+        remove.type = 'button';
+        remove.className = 'selected-remove';
+        remove.setAttribute('aria-label', `Deselect ${name}`);
+        remove.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">' +
+            '<path d="M4,4l8,8M12,4L4,12" /></svg>';
+        remove.addEventListener('click', () => {
+            const index = Array.prototype.indexOf.call(selectedList.children, item);
+            window.dispatchEvent(new CustomEvent('deselectSatellite', { detail: { groupUrl, satId } }));
+            // The list has been rebuilt without this satellite. Keep the focus in the menu, on
+            // the next satellite's x, or the close button if there are none left.
+            const next = selectedList.children[Math.min(index, selectedList.children.length - 1)];
+            (next?.querySelector('.selected-remove') ?? drawerClose).focus();
+        });
+
+        item.append(show, remove);
+        return item;
+    }));
+    selectedCount = satellites.length;
+    updateCounts();
 }
 
+/* Satellites menu */
 function isGroupDrawerOpen() {
     return groupDrawer.classList.contains('open');
 }
@@ -169,10 +227,10 @@ function setGroupDrawerOpen(open) {
     groupToggle.setAttribute('aria-expanded', String(open));
 
     if (open) {
-        // lets viewer.js close the settings menu, which the drawer would cover
+        // lets viewer.js close the settings menu, which the menu's backdrop would cover
         window.dispatchEvent(new CustomEvent('groupDrawerOpened'));
     } else if (groupDrawer.contains(document.activeElement)) {
-        // the drawer is about to become invisible, so don't leave keyboard focus in it
+        // the menu is about to become invisible, so don't leave keyboard focus in it
         groupToggle.focus();
     }
 }
@@ -187,115 +245,12 @@ function initGroupDrawer() {
             setGroupDrawerOpen(false);
         }
     });
-}
-
-function addButtonGroupGrab() {
-    let isDown = false;
-    let startX;
-    let scrollLeft;
-
-    buttonContainer.addEventListener('mousedown', (e) => {
-        isDown = true;
-        buttonContainer.classList.add('active');
-        startX = e.clientX;
-        scrollLeft = buttonContainer.scrollLeft;
-    });
-
-    buttonContainer.addEventListener('mouseleave', () => {
-        isDown = false;
-        buttonContainer.classList.remove('active');
-    });
-
-    buttonContainer.addEventListener('mouseup', () => {
-        isDown = false;
-        buttonContainer.classList.remove('active');
-    });
-
-    buttonContainer.addEventListener('mousemove', (e) => {
-        if (!isDown) {
-            return;
+    // Close the menu when the focus leaves it, such as for the search bar beside it in the
+    // header, whose suggestions would open under the menu's backdrop
+    document.addEventListener('focusin', (e) => {
+        if (e.target !== groupToggle && !groupDrawer.contains(e.target)) {
+            setGroupDrawerOpen(false);
         }
-        e.preventDefault();
-        const x = e.clientX;
-        // 2x scroll speed
-        const walk = (x - startX) * 2;
-        buttonContainer.scrollLeft = scrollLeft - walk;
     });
-
-    buttonContainer.addEventListener('scroll', checkScrolled);
+    window.addEventListener('selectionChanged', (e) => renderSelected(e.detail));
 }
-
-function addOverflowBehavior() {
-
-    window.addEventListener('load', checkOverflow);
-    window.addEventListener('resize', checkOverflow);
-    navarrowLeft.addEventListener('click', () => scrollToNextChild('left'));
-    navarrowRight.addEventListener('click', () => scrollToNextChild('right'));
-}
-
-function checkOverflow() {
-    if (isDrawerMode()) {
-        navarrowLeft.style.display = 'none';
-        navarrowRight.style.display = 'none';
-        return;
-    }
-    // The drawer isn't shown on wide screens, so don't leave it open for the next
-    // time the window gets narrow
-    setGroupDrawerOpen(false);
-
-    if (buttonContainer.scrollWidth > buttonContainer.clientWidth) {
-        navarrowLeft.style.display = 'block';
-        navarrowRight.style.display = 'block';
-        checkScrolled();
-    } else {
-        navarrowLeft.style.display = 'none';
-        navarrowRight.style.display = 'none';
-    }
-}
-
-function checkScrolled() {
-    const maxScrollLeft = buttonContainer.scrollWidth - buttonContainer.clientWidth;
-    arrowIconLeft.classList.remove('off');
-    arrowIconRight.classList.remove('off');
-    if (buttonContainer.scrollLeft === 0) {
-        arrowIconLeft.classList.add('off');
-    } else if (buttonContainer.scrollLeft === maxScrollLeft) {
-        arrowIconRight.classList.add('off');
-    }
-}
-
-function scrollToNextChild(direction) {
-    const children = Array.from(buttonContainer.children);
-
-    if (direction === 'right') {
-        for (let i = 0; i < children.length; i++) {
-            const childLeftEdge = children[i].offsetLeft - buttonContainer.offsetLeft;
-            const childRightEdge = childLeftEdge + children[i].offsetWidth + paddingRight;
-            const containerRightEdge = buttonContainer.scrollLeft + buttonContainer.offsetWidth;
-
-            if (childRightEdge > containerRightEdge) {
-                // I think + 2 is needed to account for borders or some such
-                const newScrollLeft = buttonContainer.scrollLeft + childRightEdge + (paddingLeft + 2) - containerRightEdge;
-                // This was very annoying to figure out... need to de-jank eventually
-                buttonContainer.scrollTo({
-                    left: newScrollLeft,
-                    behavior: 'smooth'
-                });
-                break;
-            }
-        }
-    } else if (direction === 'left') {
-        for (let i = children.length - 1; i >= 0; i--) {
-            const childLeftEdge = children[i].offsetLeft - buttonContainer.offsetLeft - paddingLeft;
-
-            if (childLeftEdge < buttonContainer.scrollLeft) {
-                buttonContainer.scrollTo({
-                    left: childLeftEdge,
-                    behavior: 'smooth'
-                });
-                break;
-            }
-        }
-    }
-}
-

@@ -150,37 +150,13 @@ a, button, input, select {
     width: auto;
 }
 
-.button-frame,
-.button-flex {
+/* Holds the "Satellites" button and its menu (see "Satellites menu" below) */
+.button-frame {
     display: flex;
     flex-grow: 1;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-}
-
-.button-flex {
-    cursor: grab;
-    padding-right: 0rem;
+    min-width: 0;
     align-items: center;
-    justify-content: left;
-    -webkit-overflow-scrolling: touch; 
-}
-
-.button-flex::-webkit-scrollbar {
-    display: none;
-}
-
-.button-flex::-webkit-scrollbar-thumb {
-    display: none;
-}
-
-.button-flex::-webkit-scrollbar-track {
-    display: none;
-}
-
-.button-flex:active {
-    cursor: grabbing;
+    border-right: var(--border-width) solid var(--slate-850);
 }
 
 .clock-frame {
@@ -222,26 +198,6 @@ a, button, input, select {
 
 .logo:active .icon-bg {
     fill: var(--slate-600);
-}
-
-.navarrow {
-    width: 22px;
-    height: auto;
-}
-
-.navarrow:active .icon-bg {
-    fill: var(--slate-600);
-}
-
-.icon-stroke {
-    stroke: var(--slate-50);
-}
-
-.navarrow.off .icon-stroke {
-    stroke: var(--slate-700);
-}
-.navarrow.off {
-    pointer-events: none;
 }
 
 .icon-stroke {
@@ -290,10 +246,6 @@ a, button, input, select {
         color: var(--slate-950);
     }
 
-    .navarrow:hover .icon-bg {
-        fill: var(--slate-700);
-    }
-
     .button-icon:hover .icon-stroke {
         stroke: var(--slate-50);
     }
@@ -301,14 +253,6 @@ a, button, input, select {
     .menu-button:hover {
         background-color: var(--blue-350);
     }
-}
-
-.toggle-button img {
-    /* Increased space between flag and text */
-    margin-right: var(--spacing-narrow);
-    /* flags are slightly off center vertically... */
-    margin-bottom: 0.125rem;
-    
 }
 
 .toggle-button.on {
@@ -441,309 +385,665 @@ a, button, input, select {
     display: block;
 }
 
+/* The selected satellite's label (selectionTracker.js), which sits right next to it */
+.selection-label {
+    z-index: 1;
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+}
+
 /**
- * Group drawer (narrow screens)
+ * Satellite search (satelliteSearch.js)
  *
- * Below 768px the scrolling strip of group buttons only shows one to three
- * buttons at a time, so the button frame becomes a single "Groups" button
- * (#group-toggle) that drops a drawer down over the scene. The drawer holds
- * the very same .toggle-button elements as the strip, so there is no second
- * set of buttons to keep in sync.
- *
- * On wide screens none of this shows: #group-drawer is display: contents,
- * which leaves .button-flex in the header row exactly as before.
- *
- * buttonGroup.js tells the two modes apart by checking whether #group-toggle
- * is displayed, so the breakpoint only needs to live here.
+ * On phones the search bar floats at the bottom of the screen, over the scene,
+ * and the suggestions open upward from it. On wider screens it sits in the
+ * header, to the left of the "Satellites" button, and the suggestions drop down
+ * from the header like the Satellites menu.
+ * satelliteSearch.js sets two variables on .satellite-search:
+ *   --keyboard-inset  how much of the bottom of the page an on-screen keyboard covers
+ *   --search-room     the height the suggestions have to open into
  */
-.group-toggle,
-.drawer-backdrop,
-.drawer-header,
-.group-swatch,
-.group-count {
+.satellite-search {
+    position: fixed;
+    left: 0.75rem;
+    bottom: calc(0.75rem + var(--keyboard-inset, 0px));
+    /* Over the satellite tooltips, which are in <main> with a z-index of 1, but under the
+       Satellites menu's backdrop, which has the same z-index and comes later in the page */
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-narrow);
+    width: calc(100% - 1.5rem);
+}
+
+.search-field {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-narrow);
+    height: 2.5rem;
+    box-sizing: border-box;
+    padding: 0 var(--spacing-xnarrow) 0 0.75rem;
+    background-color: var(--slate-950);
+    border: var(--border-width) solid var(--slate-850);
+    border-radius: 0.5rem;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.5);
+    transition: border-color 0.1s ease-out;
+}
+
+.search-field:focus-within {
+    border-color: var(--slate-600);
+}
+
+.search-field:has(input:disabled) {
+    opacity: 0.5;
+}
+
+.search-icon {
+    flex-shrink: 0;
+    width: 1rem;
+    height: 1rem;
+    fill: none;
+    stroke: var(--slate-200);
+    stroke-width: 1.75px;
+    stroke-linecap: round;
+}
+
+#search-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 100%;
+    padding: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--slate-50);
+    font: inherit;
+    /* 16px or more keeps iOS from zooming in when the input gets the focus */
+    font-size: 1rem;
+}
+
+#search-input::placeholder {
+    color: var(--slate-600);
+    opacity: 1;
+}
+
+.search-clear {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 2rem;
+    height: 2rem;
+    padding: 0;
+    border: none;
+    border-radius: 0.375rem;
+    background-color: transparent;
+    color: var(--slate-200);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.1s ease-out;
+}
+
+.search-clear[hidden] {
     display: none;
 }
 
+.search-clear svg {
+    width: 0.75rem;
+    height: 0.75rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2px;
+    stroke-linecap: round;
+}
+
+.search-panel {
+    display: flex;
+    flex-direction: column;
+    max-height: min(20rem, calc(var(--search-room, 20rem) - var(--spacing)));
+    overflow: hidden;
+    background-color: var(--slate-950);
+    border: var(--border-width) solid var(--slate-850);
+    border-radius: 0.5rem;
+    box-shadow: 0 1rem 2rem rgba(0, 0, 0, 0.5);
+}
+
+.search-panel[hidden] {
+    display: none;
+}
+
+.search-results {
+    min-height: 0;
+    margin: 0;
+    padding: var(--spacing-xnarrow);
+    list-style: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.search-results:empty {
+    display: none;
+}
+
+.search-option {
+    display: flex;
+    align-items: center;
+    gap: 0.625rem;
+    height: 2.5rem;
+    padding: 0 var(--spacing-narrow);
+    border-radius: 0.375rem;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.search-option[aria-selected="true"] {
+    background-color: var(--slate-850);
+}
+
+/* Same as the swatches in the Satellites menu */
+.search-swatch {
+    flex-shrink: 0;
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(127, 135, 152, 0.7);
+}
+
+.search-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--slate-200);
+}
+
+.search-name mark {
+    background: none;
+    color: var(--slate-50);
+    font-weight: 700;
+}
+
+.search-group {
+    flex-shrink: 0;
+    margin-left: auto;
+    padding-left: var(--spacing-narrow);
+    font-size: 0.8125rem;
+    font-weight: 300;
+    color: var(--slate-200);
+    white-space: nowrap;
+}
+
+.search-status {
+    flex-shrink: 0;
+    padding: var(--spacing-narrow) 0.75rem;
+    font-size: 0.8125rem;
+    color: var(--slate-200);
+    border-top: var(--border-thin) solid var(--slate-850);
+    user-select: none;
+}
+
+.search-results:empty + .search-status {
+    border-top: none;
+}
+
+.search-status:empty {
+    display: none;
+}
+
+@media (hover: hover) {
+    .search-clear:hover {
+        background-color: var(--slate-850);
+        color: var(--slate-50);
+    }
+}
+
+/* In the header on wider screens */
+@media only screen and (min-width: 768px) {
+    .satellite-search {
+        position: relative;
+        left: auto;
+        bottom: auto;
+        flex: 0 1 22rem;
+        flex-direction: row;
+        align-items: center;
+        width: auto;
+        min-width: 0;
+        margin-left: var(--spacing-narrow);
+    }
+
+    .search-field {
+        flex: 1 1 auto;
+        min-width: 0;
+        /* as tall as the "Satellites" button */
+        height: 2.125rem;
+        box-shadow: none;
+    }
+
+    /* Hangs from the header like the Satellites menu, and is at least as wide */
+    .search-panel {
+        position: absolute;
+        /* just below the header's bottom border */
+        top: calc(100% + var(--border-width));
+        left: 0;
+        width: max(100%, 22rem);
+        box-sizing: border-box;
+        border-top: none;
+        border-radius: 0 0 0.5rem 0.5rem;
+    }
+
+    .search-option {
+        height: 2.25rem;
+    }
+}
+
+/**
+ * Satellites menu
+ *
+ * The "Satellites" button (#group-toggle) in the header drops a menu down over
+ * the scene, which lists the selected satellites, when there are any, then has
+ * a .toggle-button for each satellite group. On phones the menu spans the
+ * screen; on wider screens it hangs from the button. buttonGroup.js fills it in.
+ */
+
+/* The trigger, styled like the settings tab under the clock */
+.group-toggle {
+    display: block;
+    flex: 1 1 auto;
+    min-width: 0;
+    /* it fills the room the clock leaves on phones, but no more than this */
+    max-width: 18rem;
+    height: 2.125rem;
+    margin: 0 var(--spacing-narrow);
+    padding: 0 var(--spacing-narrow);
+    border: none;
+    border-radius: 0.5rem;
+    background-color: var(--slate-850);
+    color: var(--slate-50);
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.1s ease-out;
+    /* lets the contents adapt to however much room the clock leaves */
+    container-type: inline-size;
+}
+
+.group-toggle:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+.group-toggle[aria-expanded="true"] {
+    background-color: var(--slate-700);
+}
+
+@media (hover: hover) {
+    .group-toggle:not(:disabled):hover {
+        background-color: var(--slate-700);
+    }
+}
+
+.group-toggle-inner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4375rem;
+    height: 100%;
+}
+
+.group-toggle-icon {
+    width: 1.25rem;
+    height: 1.25rem;
+    flex-shrink: 0;
+}
+
+.group-toggle-icon .orbit {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.4px;
+    stroke-dasharray: 2.2 2.6;
+}
+
+.group-toggle-icon .body {
+    fill: currentColor;
+}
+
+/* Shown only when there is room for them (see the container queries below) */
+.group-toggle-label,
+.group-toggle-chevron {
+    display: none;
+}
+
+.group-toggle-label {
+    font-size: 0.9375rem;
+    white-space: nowrap;
+}
+
+.group-toggle-chevron {
+    width: 0.875rem;
+    height: auto;
+    flex-shrink: 0;
+    margin-left: auto;
+    transition: transform 0.3s ease;
+}
+
+.group-toggle-chevron .icon-stroke {
+    stroke-width: 4px;
+}
+
+.group-toggle[aria-expanded="true"] .group-toggle-chevron {
+    transform: rotate(180deg);
+}
+
+/* How many satellites are selected */
+.group-count-badge {
+    min-width: 1.375rem;
+    height: 1.375rem;
+    padding: 0 0.3125rem;
+    box-sizing: border-box;
+    border-radius: 0.6875rem;
+    background-color: var(--slate-50);
+    color: var(--slate-950);
+    font-size: 0.8125rem;
+    line-height: 1.375rem;
+    text-align: center;
+    flex-shrink: 0;
+}
+
+.group-count-badge:empty {
+    display: none;
+}
+
+/* Darkens the scene behind the menu; clicking it closes the menu */
+.drawer-backdrop {
+    display: block;
+    position: fixed;
+    inset: var(--header-height) 0 0 0;
+    z-index: 2;
+    background-color: rgba(14, 17, 24, 0.6);
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.2s ease-out, visibility 0s linear 0.2s;
+}
+
 .group-drawer {
-    display: contents;
+    display: flex;
+    flex-direction: column;
+    position: fixed;
+    top: var(--header-height);
+    left: 0;
+    right: 0;
+    z-index: 3;
+    /* leave a band of backdrop below a long list, so there is always somewhere to tap */
+    max-height: calc(100vh - var(--header-height) - 3rem);
+    max-height: calc(100dvh - var(--header-height) - 3rem);
+    background-color: var(--slate-950);
+    border-bottom: var(--border-width) solid var(--slate-850);
+    box-shadow: 0 1rem 2rem rgba(0, 0, 0, 0.5);
+    opacity: 0;
+    visibility: hidden;
+    transform: translateY(-0.5rem);
+    transition: opacity 0.2s ease-out, transform 0.2s ease-out, visibility 0s linear 0.2s;
+}
+
+.drawer-backdrop.open,
+.group-drawer.open {
+    opacity: 1;
+    visibility: visible;
+    transform: none;
+    transition: opacity 0.2s ease-out, transform 0.2s ease-out, visibility 0s;
+}
+
+.group-drawer .drawer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing);
+    flex-shrink: 0;
+    padding: 0.75rem 0.75rem 0.625rem;
+    user-select: none;
+}
+
+.drawer-title {
+    display: block;
+    font-weight: 700;
+}
+
+.drawer-summary {
+    display: block;
+    margin-top: 0.125rem;
+    font-size: 0.8125rem;
+    color: var(--slate-200);
+}
+
+.drawer-close {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+    border: 1px solid var(--slate-700);
+    border-radius: 0.5rem;
+    background-color: transparent;
+    color: var(--slate-50);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.drawer-close svg {
+    width: 0.875rem;
+    height: 0.875rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2px;
+    stroke-linecap: round;
+}
+
+/* Scrolls under the header when the lists are long */
+.drawer-body {
+    min-height: 0;
+    padding: 0 0.75rem 0.75rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+
+.drawer-section + .drawer-section {
+    margin-top: 0.875rem;
+}
+
+.drawer-section-title {
+    margin: 0 0 0.375rem;
+    font-size: 0.8125rem;
+    font-weight: 400;
+    color: var(--slate-200);
+    user-select: none;
+}
+
+/* One column on phones, more when there is room */
+.selected-list,
+.button-flex {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+    gap: 0.375rem;
+    margin: 0;
+    padding: 0;
+}
+
+.selected-list {
+    list-style: none;
+}
+
+/* A selected satellite: its name, which turns the camera to it, and an x that deselects it */
+.selected-item {
+    display: flex;
+    height: 2.5rem;
+    overflow: hidden;
+    border-radius: 0.5rem;
+    background-color: var(--slate-850);
+}
+
+.selected-show,
+.selected-remove {
+    display: flex;
+    align-items: center;
+    padding: 0;
+    border: none;
+    background-color: transparent;
+    font: inherit;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.1s ease-out;
+}
+
+.selected-show {
+    flex: 1 1 auto;
+    min-width: 0;
+    gap: 0.625rem;
+    padding: 0 0.75rem;
+    color: var(--slate-50);
+    font-weight: 700;
+    text-align: left;
+}
+
+.selected-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.selected-remove {
+    justify-content: center;
+    flex-shrink: 0;
+    width: 2.5rem;
+    color: var(--slate-200);
+}
+
+.selected-remove svg {
+    width: 0.75rem;
+    height: 0.75rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2px;
+    stroke-linecap: round;
+}
+
+@media (hover: hover) {
+    .selected-show:hover,
+    .selected-remove:hover {
+        background-color: var(--slate-700);
+    }
+
+    .selected-remove:hover {
+        color: var(--slate-50);
+    }
+}
+
+.group-drawer .toggle-button {
+    justify-content: flex-start;
+    gap: 0.625rem;
+    height: 2.5rem;
+    margin: 0;
+    padding: 0 0.75rem;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.group-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The color a group's satellites are drawn in, so the menu doubles as a legend */
+.group-swatch {
+    flex-shrink: 0;
+    width: 0.625rem;
+    height: 0.625rem;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(127, 135, 152, 0.7);
+}
+
+.group-count {
+    margin-left: auto;
+    padding-left: var(--spacing-narrow);
+    font-size: 0.8125rem;
+    font-weight: 300;
+    color: var(--slate-200);
+}
+
+.toggle-button.on .group-count {
+    color: var(--slate-600);
 }
 
 @media only screen and (max-width: 767px) {
-    /* !important because buttonGroup.js shows and hides the arrows with inline styles */
-    #navarrow-left,
-    #navarrow-right {
-        display: none !important;
-    }
-
-    .button-frame {
-        overflow: visible;
-        align-items: center;
-        border-right: var(--border-width) solid var(--slate-850);
-    }
-
-    /* The trigger, styled like the settings tab under the clock */
-    .group-toggle {
-        display: block;
-        flex: 1 1 auto;
-        min-width: 0;
-        height: 2.125rem;
-        margin: 0 var(--spacing-narrow);
-        padding: 0 var(--spacing-narrow);
-        border: none;
-        border-radius: 0.5rem;
-        background-color: var(--slate-850);
-        color: var(--slate-50);
-        font: inherit;
-        font-weight: 700;
-        cursor: pointer;
-        user-select: none;
-        -webkit-tap-highlight-color: transparent;
-        transition: background-color 0.1s ease-out;
-        /* lets the contents adapt to however much room the clock leaves */
-        container-type: inline-size;
-    }
-
-    .group-toggle:disabled {
-        opacity: 0.5;
-        cursor: default;
-    }
-
-    .group-toggle[aria-expanded="true"] {
-        background-color: var(--slate-700);
-    }
-
-    .group-toggle-inner {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.4375rem;
-        height: 100%;
-    }
-
-    .group-toggle-icon {
-        width: 1.25rem;
-        height: 1.25rem;
-        flex-shrink: 0;
-    }
-
-    .group-toggle-icon .orbit {
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 1.4px;
-        stroke-dasharray: 2.2 2.6;
-    }
-
-    .group-toggle-icon .body {
-        fill: currentColor;
-    }
-
-    /* Shown only when there is room for them (see the container queries below) */
-    .group-toggle-label,
-    .group-toggle-chevron {
-        display: none;
-    }
-
-    .group-toggle-label {
-        font-size: 0.9375rem;
-        white-space: nowrap;
-    }
-
-    .group-toggle-chevron {
-        width: 0.875rem;
-        height: auto;
-        flex-shrink: 0;
-        margin-left: auto;
-        transition: transform 0.3s ease;
-    }
-
-    .group-toggle-chevron .icon-stroke {
-        stroke-width: 4px;
-    }
-
-    .group-toggle[aria-expanded="true"] .group-toggle-chevron {
-        transform: rotate(180deg);
-    }
-
-    .group-count-badge {
-        min-width: 1.375rem;
-        height: 1.375rem;
-        padding: 0 0.3125rem;
-        box-sizing: border-box;
-        border-radius: 0.6875rem;
-        background-color: var(--slate-50);
-        color: var(--slate-950);
-        font-size: 0.8125rem;
-        line-height: 1.375rem;
-        text-align: center;
-        flex-shrink: 0;
-    }
-
-    .group-count-badge:empty {
-        display: none;
-    }
-
-    .group-count-badge.none {
-        background-color: var(--slate-700);
-        color: var(--slate-150);
-    }
-
-    /* The drawer covers all of the settings tab under the clock but its top edge */
+    /* The menu covers all of the settings tab under the clock but its top edge */
     body:has(.group-drawer.open) .menu-toggle {
         visibility: hidden;
     }
+}
 
-    /* Darkens the scene behind the drawer; tapping it closes the drawer */
-    .drawer-backdrop {
-        display: block;
-        position: fixed;
-        inset: var(--header-height) 0 0 0;
-        z-index: 2;
-        background-color: rgba(14, 17, 24, 0.6);
-        opacity: 0;
-        visibility: hidden;
-        transition: opacity 0.2s ease-out, visibility 0s linear 0.2s;
+/* On wider screens the menu hangs from the button rather than spanning the screen */
+@media only screen and (min-width: 768px) {
+    .button-frame {
+        position: relative;
+        /* the search bar beside it gives up its room first */
+        flex-shrink: 0;
+    }
+
+    /* Beside the search bar, with room for everything in it */
+    .group-toggle {
+        flex: 0 0 12rem;
     }
 
     .group-drawer {
-        display: flex;
-        flex-direction: column;
-        position: fixed;
-        top: var(--header-height);
-        left: 0;
-        right: 0;
-        z-index: 3;
-        /* leave a band of backdrop below a long list, so there is always somewhere to tap */
-        max-height: calc(100vh - var(--header-height) - 3rem);
-        max-height: calc(100dvh - var(--header-height) - 3rem);
-        background-color: var(--slate-950);
-        border-bottom: var(--border-width) solid var(--slate-850);
-        box-shadow: 0 1rem 2rem rgba(0, 0, 0, 0.5);
-        opacity: 0;
-        visibility: hidden;
-        transform: translateY(-0.5rem);
-        transition: opacity 0.2s ease-out, transform 0.2s ease-out, visibility 0s linear 0.2s;
-    }
-
-    .drawer-backdrop.open,
-    .group-drawer.open {
-        opacity: 1;
-        visibility: visible;
-        transform: none;
-        transition: opacity 0.2s ease-out, transform 0.2s ease-out, visibility 0s;
-    }
-
-    .group-drawer .drawer-header {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: var(--spacing);
-        flex-shrink: 0;
-        padding: 0.75rem 0.75rem 0.625rem;
-        user-select: none;
-    }
-
-    .drawer-title {
-        display: block;
-        font-weight: 700;
-    }
-
-    .drawer-summary {
-        display: block;
-        margin-top: 0.125rem;
-        font-size: 0.8125rem;
-        color: var(--slate-200);
-    }
-
-    .drawer-close {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        width: 2.25rem;
-        height: 2.25rem;
-        padding: 0;
-        border: 1px solid var(--slate-700);
-        border-radius: 0.5rem;
-        background-color: transparent;
-        color: var(--slate-50);
-        cursor: pointer;
-        -webkit-tap-highlight-color: transparent;
-    }
-
-    .drawer-close svg {
-        width: 0.875rem;
-        height: 0.875rem;
-        fill: none;
-        stroke: currentColor;
-        stroke-width: 2px;
-        stroke-linecap: round;
-    }
-
-    /* The strip becomes a list: one column on phones, more when there is room */
-    .group-drawer .button-flex {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
-        align-content: start;
-        gap: 0.375rem;
-        flex-grow: 0;
-        min-height: 0;
-        width: auto;
-        margin: 0;
-        padding: 0 0.75rem 0.75rem;
-        overflow-x: hidden;
-        overflow-y: auto;
-        overscroll-behavior: contain;
-        border-right: none;
-        cursor: auto;
-    }
-
-    .group-drawer .toggle-button {
-        justify-content: flex-start;
-        gap: 0.625rem;
-        height: 2.5rem;
-        margin: 0;
-        padding: 0 0.75rem;
-        -webkit-tap-highlight-color: transparent;
-    }
-
-    .group-drawer .toggle-button img {
-        margin: 0;
-    }
-
-    .group-drawer .group-name {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    /* The color this group's satellites are drawn in, so the list doubles as a legend */
-    .group-drawer .group-swatch {
-        display: block;
-        flex-shrink: 0;
-        width: 0.625rem;
-        height: 0.625rem;
-        border-radius: 50%;
-        box-shadow: 0 0 0 1px rgba(127, 135, 152, 0.7);
-    }
-
-    .group-drawer .group-count {
-        display: block;
-        margin-left: auto;
-        padding-left: var(--spacing-narrow);
-        font-size: 0.8125rem;
-        font-weight: 300;
-        color: var(--slate-200);
-    }
-
-    .group-drawer .toggle-button.on .group-count {
-        color: var(--slate-600);
+        position: absolute;
+        /* just below the header's bottom border */
+        top: calc(100% + var(--border-width));
+        left: var(--spacing-narrow);
+        right: auto;
+        width: 22rem;
+        border: var(--border-width) solid var(--slate-850);
+        border-top: none;
+        border-radius: 0 0 0.5rem 0.5rem;
     }
 }
 
-/* The "Groups" button fills whatever room the clock leaves, so it shows as much as fits:
-   just the icon and count, then the label instead of the icon, then the chevron, then all */
-@container (min-width: 5.125rem) {
+/* The "Satellites" button shows as much as fits in the room the clock leaves: just the icon
+   (and the count of selected satellites), then the label instead of the icon, then the
+   chevron, then all. With no satellites selected there is no count, so each needs less room. */
+@container (min-width: 5.5rem) {
+    .group-toggle-inner:has(.group-count-badge:empty) .group-toggle-icon {
+        display: none;
+    }
+
+    .group-toggle-inner:has(.group-count-badge:empty) .group-toggle-label {
+        display: inline;
+    }
+}
+
+@container (min-width: 6.875rem) {
+    .group-toggle-inner:has(.group-count-badge:empty) {
+        justify-content: flex-start;
+    }
+
+    .group-toggle-inner:has(.group-count-badge:empty) .group-toggle-chevron {
+        display: block;
+    }
+}
+
+@container (min-width: 8.5rem) {
+    .group-toggle-inner:has(.group-count-badge:empty) .group-toggle-icon {
+        display: block;
+    }
+}
+
+@container (min-width: 7.5rem) {
     .group-toggle-icon {
         display: none;
     }
@@ -753,7 +1053,7 @@ a, button, input, select {
     }
 }
 
-@container (min-width: 6.5rem) {
+@container (min-width: 8.75rem) {
     .group-toggle-inner {
         justify-content: flex-start;
     }
@@ -763,13 +1063,13 @@ a, button, input, select {
     }
 }
 
-@container (min-width: 8.25rem) {
+@container (min-width: 10.5rem) {
     .group-toggle-icon {
         display: block;
     }
 }
 
-/* Smaller clock on phones, which leaves room for the group button */
+/* Smaller clock on phones, which leaves room for the "Satellites" button */
 @media only screen and (max-width: 420px) {
     #clock-time {
         font-size: 0.9375rem;

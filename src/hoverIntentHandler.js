@@ -36,6 +36,7 @@ export class HoverIntentHandler {
         this.settings = {
             interval: 50,           // Time in ms to check mouse position
             pickRadius: 10,         // A satellite this many CSS pixels from the cursor is picked
+            dragDistance: 6,        // A press that moves farther than this (CSS pixels) is a drag
             ...options
         };
 
@@ -61,11 +62,24 @@ export class HoverIntentHandler {
         // Create debounced version of hover check
         this.debouncedHoverCheck = debounce(this.checkIntent, this.settings.interval);
 
+        // where the last press on the scene began, to tell clicks from drags that turn the globe
+        this.pressStart = { x: 0, y: 0 };
+
         // start listening for events
         this.renderer.domElement.addEventListener('mousemove', async (e) => {
             await this.onMouseMove(e);
         });
+        this.renderer.domElement.addEventListener('pointerdown', (e) => {
+            this.pressStart = { x: e.clientX, y: e.clientY };
+        });
         this.renderer.domElement.addEventListener('click', this.onMouseClick);
+        // Nothing in the scene is hovered over while the pointer is over the menus or the
+        // search bar, so don't leave a tooltip behind
+        this.renderer.domElement.addEventListener('mouseleave', () => {
+            this.debouncedHoverCheck.cancel();
+            this.tooltip.style.display = 'none';
+            this.groupMap.onMouseOff();
+        });
     }
 
     async onMouseMove(event) {
@@ -83,13 +97,24 @@ export class HoverIntentHandler {
 
     onMouseClick(event) {
         event.preventDefault();
+        // the end of a drag, which turned the globe, isn't a click on a satellite
+        if (Math.hypot(event.clientX - this.pressStart.x, event.clientY - this.pressStart.y) > this.settings.dragDistance) {
+            return;
+        }
         const rect = this.renderer.domElement.getBoundingClientRect();
         this.mouse.x = ((event.clientX - rect.left) / (rect.right - rect.left)) * 2 - 1;
         this.mouse.y = -((event.clientY - rect.top) / (rect.bottom - rect.top)) * 2 + 1;
+        this.mousePos = {
+            x: event.clientX,
+            y: event.clientY
+        };
 
         const picked = this.pick();
         if (picked !== null) {
-            this.groupMap.toggleOrbit(picked.groupName, picked.satId);
+            this.groupMap.toggleSelection(picked.groupName, picked.satId);
+            // a newly selected satellite gets the tooltip that follows it in place of the
+            // hover tooltip, and a deselected one the hover tooltip back
+            this.checkIntent();
         }
     }
 
@@ -171,8 +196,15 @@ export class HoverIntentHandler {
         if (picked !== null) {
             // Show tooltip with the name
             const { groupName, satId } = picked;
-            const satelliteName = this.groupMap.map.get(groupName).names[satId];
-            this.updateTooltip(satelliteName, this.mousePos.x, this.mousePos.y);
+            if (this.groupMap.isFollowed(groupName, satId)) {
+                // the tooltip is already following it (see selectionTracker.js)
+                this.tooltip.style.display = 'none';
+            } else {
+                // hovering over another satellite takes the tooltip from the followed one
+                this.groupMap.unfollow();
+                const satelliteName = this.groupMap.map.get(groupName).names[satId];
+                this.updateTooltip(satelliteName, this.mousePos.x, this.mousePos.y);
+            }
             this.groupMap.addOrbit(groupName, satId);
         } else {
             // Hide the tooltip & clear hover state
@@ -188,35 +220,42 @@ export class HoverIntentHandler {
     }
 
     updateTooltip(text, x, y) {
-        const tooltipWidth = this.tooltip.offsetWidth;
-        const tooltipHeight = this.tooltip.offsetHeight;
-        const spaceRight = window.innerWidth - x - 10;
-        const spaceBottom = window.innerHeight - y - 10;
-        let isLeft = false;
-        if (spaceRight < tooltipWidth) {
-            // display to the left of the cursor
-            this.tooltip.style.left = `${x - tooltipWidth - 10}px`;
-            this.tooltip.style.borderRadius = '3px 0px 3px 3px';
-            isLeft = true;
-        } else {
-            // display to the right of the cursor (default)
-            this.tooltip.style.left = `${x + 10}px`;
-            this.tooltip.style.borderRadius = '0px 3px 3px 3px';
-        }
-        if (spaceBottom < tooltipHeight) {
-            // display above the cursor, and use a different pointy corner
-            // if also displaying to the left
-            this.tooltip.style.top = `${y - tooltipHeight - 10}px`;
-            if (isLeft) {
-                this.tooltip.style.borderRadius = '3px 3px 0px 3px';
-            } else {
-                this.tooltip.style.borderRadius = '3px 3px 3px 0px';
-            }
-        } else {
-            // display below the cursor (default)
-            this.tooltip.style.top = `${y + 10}px`;
-        }
         this.tooltip.innerHTML = text;
         this.tooltip.style.display = 'block';
+        placeTooltip(this.tooltip, x, y);
+    }
+}
+
+// Position a tooltip below and to the right of the point (x, y), with its pointy corner
+// toward it, or on whichever side has room near the edges of the window. Also used for the
+// selected satellite's label (selectionTracker.js).
+export function placeTooltip(tooltip, x, y) {
+    const tooltipWidth = tooltip.offsetWidth;
+    const tooltipHeight = tooltip.offsetHeight;
+    const spaceRight = window.innerWidth - x - 10;
+    const spaceBottom = window.innerHeight - y - 10;
+    let isLeft = false;
+    if (spaceRight < tooltipWidth) {
+        // display to the left of the cursor
+        tooltip.style.left = `${x - tooltipWidth - 10}px`;
+        tooltip.style.borderRadius = '3px 0px 3px 3px';
+        isLeft = true;
+    } else {
+        // display to the right of the cursor (default)
+        tooltip.style.left = `${x + 10}px`;
+        tooltip.style.borderRadius = '0px 3px 3px 3px';
+    }
+    if (spaceBottom < tooltipHeight) {
+        // display above the cursor, and use a different pointy corner
+        // if also displaying to the left
+        tooltip.style.top = `${y - tooltipHeight - 10}px`;
+        if (isLeft) {
+            tooltip.style.borderRadius = '3px 3px 0px 3px';
+        } else {
+            tooltip.style.borderRadius = '3px 3px 3px 0px';
+        }
+    } else {
+        // display below the cursor (default)
+        tooltip.style.top = `${y + 10}px`;
     }
 }

@@ -36,7 +36,6 @@
         }
 
         .hidden,
-        .group-toggle,
         .drawer-backdrop,
         .drawer-header {
             display: none;
@@ -132,28 +131,41 @@
                 </svg>
             </a>
         </div>
-        <div id="button-frame" class="button-frame">
-            <span id="navarrow-left" class="container-xnarrow border-right">
-                <svg id="arrowicon-left" class="navarrow off" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 40">
-                    <g id="arrowicon-left-stroke" data-name="Layer_1">
-                        <g>
-                            <rect class="icon-bg" width="22" height="40" rx="3" ry="3" />
-                            <path class="icon-stroke" d="M14.69,8.59l-7.38,11.41,7.38,11.41" />
-                        </g>
-                    </g>
+        <!-- Satellite search (satelliteSearch.js): in the header on wider screens, and floating at
+             the bottom of the screen on phones. satelliteSearch.js enables it once the groups
+             have loaded. -->
+        <div id="satellite-search" class="satellite-search" role="search">
+            <div id="search-panel" class="search-panel" hidden>
+                <ul id="search-results" class="search-results" role="listbox" aria-label="Matching satellites"></ul>
+                <div id="search-status" class="search-status" role="status"></div>
+            </div>
+            <div class="search-field">
+                <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">
+                    <circle cx="6.75" cy="6.75" r="5" />
+                    <path d="M10.5,10.5l4,4" />
                 </svg>
-            </span>
-            <!-- Narrow screens only: replaces the scrolling strip and opens the group drawer.
-                 buttonGroup.js enables it once the groups have loaded. -->
+                <input id="search-input" type="text" role="combobox" placeholder="Search satellites"
+                    aria-label="Search satellites" aria-autocomplete="list" aria-expanded="false"
+                    aria-controls="search-results" autocomplete="off" autocapitalize="off" autocorrect="off"
+                    spellcheck="false" enterkeyhint="search" disabled>
+                <button id="search-clear" class="search-clear" type="button" aria-label="Clear search" hidden>
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M4,4l8,8M12,4L4,12" />
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <div id="button-frame" class="button-frame">
+            <!-- Opens the Satellites menu. buttonGroup.js enables it once the groups have loaded. -->
             <button id="group-toggle" class="group-toggle" type="button" aria-expanded="false"
-                aria-controls="group-drawer" aria-label="Satellite groups" disabled>
+                aria-controls="group-drawer" aria-label="Satellites" disabled>
                 <span class="group-toggle-inner">
                     <svg class="group-toggle-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
                         <circle class="orbit" cx="12" cy="12" r="9.5" />
                         <circle class="body" cx="12" cy="12" r="3.75" />
                         <circle class="body" cx="18.7" cy="5.3" r="2.1" />
                     </svg>
-                    <span class="group-toggle-label">Groups</span>
+                    <span class="group-toggle-label">Satellites</span>
                     <span id="group-count" class="group-count-badge"></span>
                     <svg class="group-toggle-chevron" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 12" aria-hidden="true">
                         <path class="icon-stroke" d="M25.31,2.5l-11.41,7.38L2.5,2.5" />
@@ -161,33 +173,31 @@
                 </span>
             </button>
             <div id="group-drawer-backdrop" class="drawer-backdrop"></div>
-            <!-- Wide screens: display: contents, so .button-flex sits in the header row as before.
-                 Narrow screens: a drawer that drops down over the scene. -->
+            <!-- The Satellites menu, which drops down over the scene: the selected satellites,
+                 when there are any, then the satellite groups -->
             <div id="group-drawer" class="group-drawer">
                 <div class="drawer-header">
                     <div>
-                        <span class="drawer-title">Satellite Groups</span>
+                        <span class="drawer-title">Satellites</span>
                         <span id="group-summary" class="drawer-summary"></span>
                     </div>
-                    <button id="group-drawer-close" class="drawer-close" type="button" aria-label="Close satellite groups">
+                    <button id="group-drawer-close" class="drawer-close" type="button" aria-label="Close the Satellites menu">
                         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">
                             <path d="M3,3l10,10M13,3L3,13" />
                         </svg>
                     </button>
                 </div>
-                <span class="container-fluid button-flex border-right">
-                </span>
+                <div class="drawer-body">
+                    <section id="selected-section" class="drawer-section" aria-labelledby="selected-title" hidden>
+                        <h2 id="selected-title" class="drawer-section-title">Selected</h2>
+                        <ul id="selected-list" class="selected-list"></ul>
+                    </section>
+                    <section class="drawer-section" aria-labelledby="groups-title">
+                        <h2 id="groups-title" class="drawer-section-title">Groups</h2>
+                        <div class="button-flex"></div>
+                    </section>
+                </div>
             </div>
-            <span id="navarrow-right" class="container-xnarrow border-right">
-                <svg id="arrowicon-right" class="navarrow on" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 40">
-                    <g id="arrowicon-right-stroke" data-name="Layer_1">
-                        <g>
-                            <rect class="icon-bg" width="22" height="40" rx="3" ry="3" />
-                            <path class="icon-stroke" d="M7.31,8.59l7.38,11.41-7.38,11.41" />
-                        </g>
-                    </g>
-                </svg>
-            </span>
         </div>
         <div id="clock-frame" class="container-narrow clock">
             <!--placeholder in the same format as viewer.js's updateClock (and so the same width, in
