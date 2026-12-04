@@ -1,13 +1,13 @@
 /* skyboxcolor.js
- * Implements a class that uses a shader to map 8th Magnitude or brighter stars onto a skybox,
- * and displays a sun using SDFs. The stars in this shader are colored based on their B magnitudes
+ * Implements a class that uses a shader to map 8th Magnitude or brighter stars onto a skybox.
+ * The stars in this shader are colored based on their B magnitudes
  * minus their V magnitudes, which approximates a blackbody color temperature when no such data is
  * available. This is currently incorrect in some cases, and I have it on my list to fix it, but I
  * would need to clean up the pre-processing script used to generate the datapack texture.
  *
- * Almost the exact same code is implemented in skybox.js, except that there is a sun defined using SDFs
- * and the stars are not colored. I could have used inheritance to avoid "repeating myself", but I felt
- * it would reduce the readability of the code at no tangible benefit to the functionality of these demos.
+ * Almost the exact same code is implemented in skybox.js, except that the stars are not colored.
+ * I could have used inheritance to avoid "repeating myself", but I felt it would reduce the
+ * readability of the code at no tangible benefit to the functionality of these demos.
  */
 import * as THREE from 'three';
 import skyVertexShader from './shaders/skybox/skyVertex.glsl';

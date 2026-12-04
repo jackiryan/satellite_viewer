@@ -10,13 +10,14 @@ import { SatelliteGroupMap } from './satelliteGroupMap.js';
 import { initSky } from './skybox.js';
 import { Earth, renderPixelRatio } from './earth.js';
 import { initMoon } from './moon.js';
+import { Sun } from './sun.js';
 import Stats from 'three/addons/libs/stats.module.js';
 import { SimClock } from './simClock.js';
 import { HoverIntentHandler } from './hoverIntentHandler.js';
 import { markFrame } from './perfMarks.js';
 
 let camera, controls, scene, renderer, stats;
-let earth, moon, skybox, groupMap, selectionTracker;
+let earth, moon, sun, skybox, groupMap, selectionTracker;
 
 // Determine the initial rotation of the Earth based on the current sidereal time
 const now = new Date(); // Get current time
@@ -108,6 +109,10 @@ function init() {
         skybox = sky;
     });
 
+    // Drawn over the globe, but under the satellites and their orbit lines (sun.js)
+    sun = new Sun(now);
+    scene.add(sun);
+
     initSatellites();
 }
 
@@ -195,6 +200,7 @@ function initSettingsMenu() {
     const dayForwardButton = document.getElementById('day-forward');
 
     const starsButton = document.getElementById('stars');
+    const sunButton = document.getElementById('sun');
     const cloudsButton = document.getElementById('clouds');
     const seaIceButton = document.getElementById('sea-ice');
     const showAllButton = document.getElementById('show-all');
@@ -280,6 +286,11 @@ function initSettingsMenu() {
                 starsButton.innerHTML = 'Show Stars';
             }
         }
+    });
+
+    sunButton.addEventListener('click', () => {
+        sun.visible = !sun.visible;
+        sunButton.innerHTML = sun.visible ? 'Hide Sun' : 'Show Sun';
     });
 
     cloudsButton.addEventListener('click', () => {
@@ -427,11 +438,9 @@ function animate() {
         groupMap.update();
     }
 
-    if (skybox !== undefined && skybox.isStarry()) {
-        const sunDirection = earth?.earthMaterial?.uniforms.sunDirection.value;
-        if (sunDirection) {
-            skybox.material.uniforms.uSunDirection.value.copy(sunDirection);
-        }
+    sun.update(deltaNow);
+    if (moon !== undefined) {
+        sun.setMoon(moon.moon.position, moon.parameters.radius);
     }
 
     controls.update();

@@ -151,6 +151,8 @@ export class SatelliteGroupMap {
         groupMesh.name = groupUrl;
         groupMesh.computeBoundingSphere();
         groupMesh.layers.enable(this.layer);
+        // after the sun (sun.js), which is drawn over the globe, so satellites show on top of it
+        groupMesh.renderOrder = 2;
         // frustum culling should be enabled by default for instanced meshes
         groupMesh.frustumCulled = false;
 

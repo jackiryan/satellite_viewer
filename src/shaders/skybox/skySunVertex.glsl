@@ -18,13 +18,11 @@
 // OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE 
 // SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 varying vec3 vDirection;
-varying vec3 vNormal;
 varying vec2 vUv;
 
 void main() {
     // since we render BackSide, need to flip over the y-axis
     vDirection = (modelMatrix * vec4(-position.x, position.y, position.z, 1.0)).xyz;
-    vNormal = (modelMatrix * vec4(normal, 0.0)).xyz;
     vUv = uv;
 
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
