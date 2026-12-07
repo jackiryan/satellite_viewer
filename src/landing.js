@@ -3,9 +3,10 @@ import * as THREE from 'three';
 import { Timer } from 'three/addons/misc/Timer.js';
 import { initSky } from './skybox.js';
 import { initEarth, renderPixelRatio } from './earth.js';
+import { Sun } from './sun.js';
 
 let camera, scene, renderer;
-let earth, skybox;
+let earth, skybox, sun;
 
 // Determine the initial time for the simulation
 const now = new Date();
@@ -66,6 +67,9 @@ async function init() {
     // give the init function the scene, time, interactiveLayer (unused in this
     // context), and tell it to use low res textures
     earth = await initEarth(scene, now, 1, true);
+
+    sun = new Sun(now);
+    scene.add(sun);
 }
 
 function onWindowResize() {
@@ -125,18 +129,11 @@ function animate() {
 
     onWindowResize();
 
-    // Update the earth with the current simulation time
+    // Update the earth and the sun with the current simulation time
     if (earth) {
         earth.update(deltaNow);
-
-        // Get the sun direction from the earth to update skybox
-        if (skybox !== undefined && skybox.isStarry()) {
-            const sunDirection = earth.earthMaterial?.uniforms.sunDirection.value;
-            if (sunDirection) {
-                skybox.material.uniforms.uSunDirection.value.copy(sunDirection);
-            }
-        }
     }
+    sun.update(deltaNow);
 
     renderer.render(scene, camera);
     requestAnimationFrame(animate);

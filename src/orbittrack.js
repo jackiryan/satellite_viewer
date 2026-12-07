@@ -48,7 +48,9 @@ export class OrbitTrack {
                 upperBound: { value: 0.0 }
             },
             transparent: true,
-            blending: THREE.AdditiveBlending,
+            // blended over what is behind rather than added to it, so the line still shows
+            // across the sun's disk, where adding to it would leave it white
+            blending: THREE.NormalBlending,
             depthWrite: false
         });
 

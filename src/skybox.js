@@ -1,8 +1,8 @@
 /* skybox.js
- * Implements a class that uses a shader to map 8th Magnitude or brighter stars onto a skybox,
- * and displays a sun using SDFs. The stars in this shader are all white to improve the legibility
- * of satellites in the main application. Almost the exact same code is implemented in skyboxcolor.js,
- * except that there is no sun and the stars are assigned colors based on their B-V filter values.
+ * Implements a class that uses a shader to map 8th Magnitude or brighter stars onto a skybox.
+ * The stars in this shader are all white to improve the legibility of satellites in the main
+ * application (the sun is drawn separately, by sun.js). Almost the exact same code is implemented
+ * in skyboxcolor.js, except that the stars are assigned colors based on their B-V filter values.
  * I could have used inheritance to avoid "repeating myself", but I felt it would reduce the readability
  * of the code at no tangible benefit to the functionality of these demos.
  */
@@ -68,9 +68,6 @@ export class Sky extends THREE.Mesh {
                 'uSigma': { type: 'f', value: 100.0 },
                 'uScaleFactor': { type: 'f', value: 0.0 },
                 'uBrightnessScale': { type: 'f', value: 20.0 },
-                'uSunDirection': { type: 'v3', value: new THREE.Vector3(0.0, 0.0, 0.0) },
-                // radius of the globe (earth.js), which hides the sun and its glare (0 for no globe)
-                'uEarthRadius': { type: 'f', value: 5.0 },
                 'uSkybox': { type: 't', value: textures[1] },
                 'uMwBright': { type: 'f', value: 0.05 },
             };
