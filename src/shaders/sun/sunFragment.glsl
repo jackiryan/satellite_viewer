@@ -38,7 +38,7 @@ varying vec3 vDirection;
 //   - it lies over everything in view, the Earth included, and goes out as the Earth or the
 //     Moon covers the sun.
 const float SUN_ANGULAR_RADIUS = 0.00296; // radians; the disk drawn by the SDF in sunDisk()
-const float GLARE_REACH = 0.12;           // longest needles, looking straight at the sun (radians, ~7 degrees); sunVertex.glsl sizes the quad to it
+const float GLARE_REACH = 0.25;           // longest needles, looking straight at the sun (radians, ~7 degrees); sunVertex.glsl sizes the quad to it
 const float PERIPHERAL_GLARE = 0.4;       // size and brightness of the glare at the edge of vision, relative to straight on
 const float GAZE_FALLOFF = 0.35;          // tan of the angle off the view center where the glare is halfway there (~19 degrees)
 const float SHIMMER_PERIOD = 0.12;        // how far the sun moves across the view (tan of the angle, ~7 degrees) for a needle to brighten and fade
@@ -51,9 +51,9 @@ const vec3 NEEDLE_DISPERSION = vec3(1.12, 1.0, 0.86);
 // not the eye, so it shows while the Earth hides the sun, and it keeps to the air: it falls off
 // with the height above the ground of the line of sight's closest approach, as the amount of air
 // along it does. The atmosphere's own glow (atmosphereFragment.glsl) is not changed.
-const float LIMB_GLOW_STRENGTH = 1.5;     // brightness on the limb straight in front of the sun
-const float LIMB_GLOW_WIDTH = 0.012;      // radians from the sun for the glow to fade to 1/e (it is gone by GLARE_REACH)
-const float LIMB_GLOW_HEIGHT = 0.02;      // scene units above the ground for it to fade to 1/e: the air's scale height (8 km), stretched by earth.js's atmosphereHeightScale
+const float LIMB_GLOW_STRENGTH = 2.5;     // brightness on the limb straight in front of the sun
+const float LIMB_GLOW_WIDTH = 0.018;      // radians from the sun for the glow to fade to 1/e (it is gone by GLARE_REACH)
+const float LIMB_GLOW_HEIGHT = 0.025;      // scene units above the ground for it to fade to 1/e: the air's scale height (8 km), stretched by earth.js's atmosphereHeightScale
 
 // Hash without sine (Dave Hoskins), stable across GPUs
 float hash11(float p) {
