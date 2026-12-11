@@ -17,7 +17,9 @@
  *   -1    the daylight sky, which fades out the stars as it brightens (skyDome.js)
  *    0.5  the Moon, added to the sky so its dark side shows the sky behind it
  *    1    the Sun's disk and glare (sun.js), 1.5 the planets (planetMarkers.js)
- *    2-3  satellites and their pass tracks, then constellation lines and the alt-az grid
+ * then, in three's transparent pass, which comes after all of the above:
+ *    1    constellation lines (constellations.js), 2-3 satellites and their pass tracks,
+ *   50    the alt-az grid
  *  100    the ground, last, over everything below the horizon (skyDome.js)
  */
 import * as THREE from 'three';
@@ -444,6 +446,8 @@ function updateSunAndMoon(date) {
     sun.visible = sunAltitude > -1;
 
     moon.update(date);
+    // so the Sun's disk and glare go out behind the Moon in a solar eclipse
+    sun.setMoon(moon.moon.position, moon.parameters.radius);
     moonOccluder.position.copy(moon.moon.position);
     moonDirection.copy(moon.moon.position).sub(camera.position).normalize();
     labels.setLabel('moon', 'Moon', moonDirection, 'sky-label-planet');
