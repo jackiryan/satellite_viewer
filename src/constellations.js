@@ -33,6 +33,8 @@ const TAP_MAX_MS = 500;
 
 const _direction = new THREE.Vector3();
 const _icrs = new THREE.Vector3();
+const _unturned = new THREE.Vector3();
+const _inverse = new THREE.Quaternion();
 const _screen = new THREE.Vector2();
 const _viewport = new THREE.Vector4();
 
@@ -56,6 +58,9 @@ export class ConstellationOverlay {
         this.edges = data.boundaries.edges;
 
         this.enabled = true;
+        // Optional test, (direction, screen point) => true, for places where the pointer should not
+        // show a constellation: the sky view uses it below the horizon and over satellites
+        this.ignore = null;
         this.active = null;       // the figure being shown
         this.fading = new Set();  // figures whose lines are visible or fading
         this.pointer = null;      // canvas position of a hovering mouse or pen
@@ -118,9 +123,11 @@ export class ConstellationOverlay {
         return { abbr, name, meaning, line, fade: 0 };
     }
 
-    // The constellation whose IAU boundary contains this world direction
+    // The constellation whose IAU boundary contains this world direction. The group may be turned
+    // (the sky view turns it from the star map's frame into the scene's), so undo that first.
     constellationAt(direction) {
-        const p = worldToIcrs(direction, _icrs).applyMatrix3(this.toB1875);
+        _unturned.copy(direction).applyQuaternion(_inverse.copy(this.group.quaternion).invert());
+        const p = worldToIcrs(_unturned, _icrs).applyMatrix3(this.toB1875);
         const ra = (Math.atan2(p.y, p.x) / DEG + 360) % 360;
         const dec = Math.asin(THREE.MathUtils.clamp(p.z, -1, 1)) / DEG;
         // edges are sorted by declination: the first one above the point, at its RA, has
@@ -176,6 +183,7 @@ export class ConstellationOverlay {
         if (!this.enabled) return;
         const direction = screenToWorld(x, y, this.camera, this.domElement.clientWidth,
             this.domElement.clientHeight, new THREE.Vector3());
+        if (this.ignore?.(direction, { x, y })) return;
         const figure = this.constellationAt(direction);
         // tapping the constellation that is showing hides it again
         if (figure === this.tapped) {
@@ -205,8 +213,10 @@ export class ConstellationOverlay {
         let tooltipAt = null;
         if (this.enabled && this.pointer) {
             screenToWorld(this.pointer.x, this.pointer.y, this.camera, width, height, _direction);
-            figure = this.constellationAt(_direction);
-            tooltipAt = this.pointer;
+            if (!this.ignore?.(_direction, this.pointer)) {
+                figure = this.constellationAt(_direction);
+                tooltipAt = this.pointer;
+            }
         } else if (this.enabled && this.tapped) {
             figure = this.tapped;
             tooltipAt = worldToScreen(this.tapAnchor, this.camera, width, height, _screen);

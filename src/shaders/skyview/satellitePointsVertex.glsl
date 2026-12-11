@@ -1,0 +1,87 @@
+// Sky View: the satellites, as points of light (skySatellites.js)
+//
+// Each vertex is one satellite, read straight from the instance matrices that the satellite
+// workers write (satelliteWorker.js): the position attribute is elements 12-14 of each matrix,
+// the satellite's position in the scene. The same shader draws the rings around the selected
+// satellites (SELECTION_RING), from a small buffer of their positions.
+//
+// A satellite is only seen from the ground when the sun lights it against a dark sky, so one in
+// the Earth's shadow is drawn much dimmer. Satellites below the horizon are dropped here rather
+// than left to the ground, which covers them anyway, so that what is drawn and what can be
+// picked (SkySatelliteMap.pick) agree.
+
+uniform vec3 uObserverPosition; // scene units
+uniform vec3 uObserverUp;       // the zenith, a unit vector
+uniform vec3 uSunDirection;     // unit vector toward the Sun
+uniform float uEarthRadius;     // scene units
+uniform float uKmPerUnit;       // km per scene unit
+uniform float uPixelRatio;      // drawing-buffer pixels per CSS pixel
+
+#ifdef SELECTION_RING
+attribute vec3 markerColor;
+varying vec3 vColor;
+#endif
+
+varying float vBrightness; // 1 in sunlight, dimmer in the Earth's shadow
+varying float vEdge;       // one drawing-buffer pixel, as a fraction of the point's radius
+
+// Size of a satellite's point in CSS pixels, by its distance from the observer: a little
+// larger when it passes close overhead, as a low satellite looks brighter
+const float NEAR_RANGE = 400.0;   // km
+const float FAR_RANGE = 2000.0;   // km
+const float NEAR_SIZE = 4.0;      // CSS pixels
+const float FAR_SIZE = 2.0;       // CSS pixels
+
+// The selection ring is this much wider than the satellite's point (CSS pixels)
+const float RING_MARGIN = 10.0;
+
+// Brightness of a satellite in the Earth's shadow, which it would only be in a bright sky or
+// for a moment as it leaves or enters the shadow; it stays faintly visible so it can be found
+const float SHADOWED = 0.15;
+
+void dropVertex() {
+    // outside the clip volume, so the point is not drawn at all
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    vBrightness = 0.0;
+    vEdge = 1.0;
+    #ifdef SELECTION_RING
+    vColor = vec3(0.0);
+    #endif
+}
+
+void main() {
+    // the worker zeroes the matrix of a satellite with no valid position (written so that a NaN
+    // position is dropped too)
+    if (!(dot(position, position) > 0.0)) {
+        dropVertex();
+        return;
+    }
+    vec3 toSatellite = position - uObserverPosition;
+    if (dot(toSatellite, uObserverUp) < 0.0) {
+        dropVertex();
+        return;
+    }
+
+    // Cylindrical shadow: behind the Earth, within its radius of the line through its center
+    // toward the Sun. The edge is softened over about 25 km, a little like the penumbra and the
+    // air's dimming of the grazing sunlight.
+    float along = dot(position, uSunDirection);
+    float offAxis = length(position - along * uSunDirection);
+    float lit = along > 0.0 ? 1.0 : smoothstep(uEarthRadius, uEarthRadius + 0.02, offAxis);
+    vBrightness = mix(SHADOWED, 1.0, lit);
+
+    float rangeKm = length(toSatellite) * uKmPerUnit;
+    float t = clamp(log(rangeKm / NEAR_RANGE) / log(FAR_RANGE / NEAR_RANGE), 0.0, 1.0);
+    float size = mix(NEAR_SIZE, FAR_SIZE, t);
+    #ifdef SELECTION_RING
+    size += RING_MARGIN;
+    vColor = markerColor;
+    #endif
+    // one more pixel for the soft edge
+    float pointSize = (size + 1.0) * uPixelRatio;
+    gl_PointSize = pointSize;
+    vEdge = 2.0 / pointSize;
+
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
