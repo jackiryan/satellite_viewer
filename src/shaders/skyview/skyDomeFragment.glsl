@@ -10,8 +10,6 @@
 uniform float starVisibility; // how much of the starlight behind the sky shows through
 uniform vec3 nightSky;        // the faint glow of a dark night sky (airglow, zodiacal light, starlight)
 uniform float skyExposure;    // the eye's adaptation, on top of the renderer's exposure (skyDome.js)
-uniform float daylight;       // 0 takes away the air's light, for "Hide Daylight"
-uniform float sunExposure;    // the exposure for the Sun's light: the day sky's, even with the daylight hidden
 uniform float sunAngularRadius; // radians
 uniform vec4 moonSphere;      // the Moon's center and radius in the scene, which can cover the Sun
 
@@ -41,8 +39,7 @@ void main() {
     vec3 dir = normalize(viewDir + max(0.001 - mu, 0.0) * observerUp);
 
     vec3 transmittance;
-    vec3 color = daylight * skyFromGround(observerUp * earthRadius, dir, transmittance) + nightSky;
-    transmittance = mix(vec3(1.0), transmittance, daylight);
+    vec3 color = skyHighlights((skyFromGround(observerUp * earthRadius, dir, transmittance) + nightSky) * skyExposure);
 
     // The Sun: a limb-darkened disk, edged over a pixel, hidden where the Moon is in front of it
     float fromSun = angleBetween(viewDir, sunDirection);
@@ -61,11 +58,12 @@ void main() {
         }
         float glare = showing * GLARE_STRENGTH * pow(GLARE_WIDTH / (fromSun + GLARE_WIDTH), 2.0)
                     * (1.0 - smoothstep(0.03, 0.05, fromSun));
-        // in the sky's units before its exposure, so the sky's exposure is undone and the Sun's put on
-        color += SUN_RADIANCE * (disk + glare) * transmittance * sunColor * (sunExposure / skyExposure);
+        // added after the sky's highlights are brought in, so the disk keeps the color the air
+        // gives it as it sets, rather than turning white with the sky around it
+        color += SUN_RADIANCE * (disk + glare) * transmittance * sunColor * skyExposure;
     }
 
-    gl_FragColor = vec4(color * skyExposure, starVisibility);
+    gl_FragColor = vec4(color, starVisibility);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     gl_FragColor.rgb = ditherOutput(gl_FragColor.rgb);

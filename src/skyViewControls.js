@@ -12,9 +12,19 @@
  * observer.frame looks north with the zenith up; Rx tips the view up by the altitude, and Ry
  * then turns it east (clockwise seen from above) by the azimuth.
  *
+ * Near the zenith, azimuth and altitude meet the usual trouble of a mount like this (gimbal
+ * lock): straight up, every azimuth is the same direction, so holding a point there under the
+ * pointer would spin the view round at any speed, or flip it round by half a turn as the point
+ * crosses the top. So a drag holds the point under the pointer only where that works smoothly.
+ * Near the top, or where the point can't be held without tipping past the zenith, the view turns
+ * by the pointer's movement instead: up and down tip it, and across turns it about the zenith at
+ * a rate that stays within bounds, the way the satellites page's orbit controls turn about the
+ * pole. The drag then picks the sky up again under the pointer, so it never jumps.
+ *
  * Input:
- *   drag (mouse, pen, one finger)  grabs the sky: the point under the pointer stays under it,
- *                                  then coasts for a moment after release
+ *   drag (mouse, pen, one finger)  grabs the sky: the point under the pointer stays under it
+ *                                  (see above for near the zenith), then coasts for a moment
+ *                                  after release
  *   pinch                          zooms (and pans with the fingers' midpoint)
  *   wheel                          zooms smoothly, about the point under the cursor
  *   arrow keys, + and -            pan and zoom while the canvas has the focus
@@ -72,6 +82,16 @@ const PAN_KEYS = {
     ArrowUp: [0, 1],
     ArrowDown: [0, -1]
 };
+// Near the zenith (see the top of this file): a held point higher than this (degrees) is turned
+// by the pointer's movement rather than held, and a degree of the pointer's sideways movement
+// turns the azimuth by at most 1 / cos of it, about 5.8 degrees, much as the satellites page's
+// orbit controls turn about the pole
+const GRAB_MAX_ALTITUDE = 80;
+// A held point that would turn the view more than this many times as far as the pointer moved
+// (plus a little slack, in degrees) is too close to the zenith to hold smoothly
+const GRAB_MAX_RATIO = 3;
+const GRAB_SLACK = 0.5;
+
 const ZOOM_IN_KEYS = new Set(['+', '=', 'Add']);
 const ZOOM_OUT_KEYS = new Set(['-', '_', 'Subtract']);
 
@@ -296,10 +316,22 @@ export class SkyViewControls extends THREE.EventDispatcher {
         const t = 1 - Math.exp(-dt / ZOOM_EASE_SECONDS);
         // ease in the logarithm, so zooming in and out feel the same
         let fov = Math.exp(THREE.MathUtils.lerp(Math.log(this.fov), Math.log(this.targetFov), t));
+        const previousFov = this.fov;
         if (Math.abs(fov / this.targetFov - 1) < 1e-3) fov = this.targetFov;
         this.setFov(fov);
         if (this.zoomAnchor && !this.grab) {
-            this.holdUnder(this.zoomAnchor.local, this.zoomAnchor.x, this.zoomAnchor.y);
+            const anchor = this.zoomAnchor;
+            const fromAzimuth = this.azimuth;
+            const fromAltitude = this.altitude;
+            const heldAltitude = Math.asin(THREE.MathUtils.clamp(anchor.local.y, -1, 1)) / DEG;
+            const held = heldAltitude < GRAB_MAX_ALTITUDE && this.holdUnder(anchor.local, anchor.x, anchor.y);
+            const turned = Math.abs(azimuthDelta(fromAzimuth, this.azimuth)) * Math.cos(heldAltitude * DEG);
+            if (!held || turned > GRAB_MAX_RATIO * Math.abs(fov - previousFov) + GRAB_SLACK) {
+                // near the zenith: zoom about the middle of the view instead
+                this.azimuth = fromAzimuth;
+                this.altitude = fromAltitude;
+                this.zoomAnchor = null;
+            }
         }
         if (fov === this.targetFov) this.zoomAnchor = null;
     }
@@ -350,7 +382,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
     // point of the canvas. With no roll, the altitude alone decides how high the direction
     // shows, so it is solved first, and the azimuth then lines it up sideways. If the point
     // can't be reached without tipping past the zenith or below MIN_ALTITUDE, it gets as close
-    // as it can.
+    // as it can. Returns false in that case, or if it couldn't line up the azimuth.
     holdUnder(local, clientX, clientY) {
         const v = this.cameraRay(clientX, clientY, _ray);
         // After tipping the camera up by a, the ray's height is
@@ -367,6 +399,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
         let altitude = (near(a1) <= near(a2) ? a1 : a2) / DEG;
         altitude = ((altitude + 180) % 360 + 360) % 360 - 180;
         this.altitude = THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, MAX_ALTITUDE);
+        let exact = this.altitude === altitude && Math.abs(local.y) <= r + 1e-9;
 
         // The ray's azimuth after the tilt; turning the camera by the azimuth adds to it
         const a = this.altitude * DEG;
@@ -377,7 +410,61 @@ export class SkyViewControls extends THREE.EventDispatcher {
         // straight up or down, the azimuth is undefined: leave it be
         if (Math.hypot(local.x, local.z) > 1e-6 && Math.hypot(wx, wz) > 1e-6) {
             this.azimuth = wrapAzimuth(targetAzimuth - rayAzimuth);
+        } else {
+            exact = false;
         }
+        return exact;
+    }
+
+    // Keep a point of the sky under a moving pointer (a drag, or the middle of a pinch).
+    // hold: { local, x, y }, the direction held (observer's local frame) and where the pointer
+    // was last. Holds the point exactly where that turns the view smoothly; near the zenith (see
+    // the top of this file) turns the view by the pointer's movement and picks the sky up again
+    // under the pointer. zoomed: how far (degrees) the field of view just changed, which also
+    // moves the held point on screen (a pinch).
+    follow(hold, clientX, clientY, zoomed = 0) {
+        const fromAzimuth = this.azimuth;
+        const fromAltitude = this.altitude;
+        const heldAltitude = Math.asin(THREE.MathUtils.clamp(hold.local.y, -1, 1)) / DEG;
+
+        // how far the pointer moved, in degrees on the sky
+        const before = this.cameraRay(hold.x, hold.y, _ray).clone();
+        const after = this.cameraRay(clientX, clientY, _ray);
+        const moved = before.angleTo(after) / DEG;
+
+        if (heldAltitude < GRAB_MAX_ALTITUDE && this.holdUnder(hold.local, clientX, clientY)) {
+            const limit = GRAB_MAX_RATIO * (moved + zoomed) + GRAB_SLACK;
+            const turned = Math.abs(azimuthDelta(fromAzimuth, this.azimuth)) * Math.cos(heldAltitude * DEG);
+            if (turned <= limit && Math.abs(this.altitude - fromAltitude) <= limit) {
+                hold.x = clientX;
+                hold.y = clientY;
+                return;
+            }
+        }
+
+        // Turn by the pointer's movement instead
+        this.azimuth = fromAzimuth;
+        this.altitude = fromAltitude;
+        this.turnBy(before, after);
+        hold.x = clientX;
+        hold.y = clientY;
+        this.localDirectionUnder(clientX, clientY, hold.local);
+    }
+
+    // Turn the view by the pointer's movement from one camera ray to another (camera frame):
+    // its rise tips the view down (the sky moves with the pointer), and its sideways movement
+    // turns the azimuth, more so higher up, where a degree of azimuth is a shorter way on the
+    // sky, but never faster than near GRAB_MAX_ALTITUDE
+    turnBy(before, after) {
+        const rise = (Math.atan2(after.y, Math.hypot(after.x, after.z)) -
+            Math.atan2(before.y, Math.hypot(before.x, before.z))) / DEG;
+        const across = (Math.atan2(after.x, -after.z) - Math.atan2(before.x, -before.z)) / DEG;
+        // the height on the sky of the point under the pointer
+        const pointAltitude = this.altitude + Math.atan2(after.y, Math.hypot(after.x, after.z)) / DEG;
+        const stretch = 1 / Math.max(Math.cos(Math.min(Math.abs(pointAltitude), 90) * DEG),
+            Math.cos(GRAB_MAX_ALTITUDE * DEG));
+        this.azimuth = wrapAzimuth(this.azimuth - across * stretch);
+        this.altitude = THREE.MathUtils.clamp(this.altitude - rise, MIN_ALTITUDE, MAX_ALTITUDE);
     }
 
     // ---- Pointer input --------------------------------------------------------------------
@@ -431,12 +518,14 @@ export class SkyViewControls extends THREE.EventDispatcher {
             this.beginGesture();
             this.grab = {
                 pointerId: event.pointerId,
-                local: this.localDirectionUnder(press.x, press.y, new THREE.Vector3())
+                local: this.localDirectionUnder(press.x, press.y, new THREE.Vector3()),
+                x: press.x,
+                y: press.y
             };
             this.samples.length = 0;
         }
         if (this.grab && this.grab.pointerId === event.pointerId) {
-            this.holdUnder(this.grab.local, event.clientX, event.clientY);
+            this.follow(this.grab, event.clientX, event.clientY);
             this.recordSample();
             this.applyOrientation();
         }
@@ -469,7 +558,9 @@ export class SkyViewControls extends THREE.EventDispatcher {
             if (remaining) {
                 this.grab = {
                     pointerId: id,
-                    local: this.localDirectionUnder(remaining.x, remaining.y, new THREE.Vector3())
+                    local: this.localDirectionUnder(remaining.x, remaining.y, new THREE.Vector3()),
+                    x: remaining.x,
+                    y: remaining.y
                 };
                 this.samples.length = 0;
                 return;
@@ -524,7 +615,9 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.pinch = {
             spread,
             tanHalfFov: Math.tan(this.fov * DEG / 2),
-            local: this.localDirectionUnder(x, y, new THREE.Vector3())
+            local: this.localDirectionUnder(x, y, new THREE.Vector3()),
+            x,
+            y
         };
     }
 
@@ -535,9 +628,10 @@ export class SkyViewControls extends THREE.EventDispatcher {
         const pinch = this.pinch;
         const { spread, x, y } = this.fingers();
         const tanHalf = pinch.tanHalfFov * pinch.spread / spread;
+        const previousFov = this.fov;
         this.setFov(2 * Math.atan(tanHalf) / DEG);
         this.targetFov = this.fov;
-        this.holdUnder(pinch.local, x, y);
+        this.follow(pinch, x, y, Math.abs(this.fov - previousFov));
         this.applyOrientation();
     }
 

@@ -79,3 +79,19 @@ vec3 skyFromGround(vec3 origin, vec3 dir, out vec3 transmittance) {
     float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
     return max(mix(vec3(luminance), color, skySaturation), 0.0);
 }
+
+// Brings colors of the sky that would go past what the screen can show back within it: the
+// brightest channel stops at full and the others rise toward it, so the bright sky around the
+// Sun and along the horizon turns white, as it looks to the eye, rather than the flat cyan that
+// clipping each channel on its own gives. color is the sky's light after the sky's exposure; the
+// renderer's exposure, applied after this, is taken into account.
+vec3 skyHighlights(vec3 color) {
+#ifdef TONE_MAPPING
+    float scale = toneMappingExposure;
+#else
+    float scale = 1.0;
+#endif
+    vec3 shown = color * scale;
+    float peak = max(max(max(shown.r, shown.g), shown.b), 1.0);
+    return (shown / (peak * peak) + (1.0 - 1.0 / peak)) / scale;
+}

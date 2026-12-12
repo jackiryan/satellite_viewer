@@ -45,7 +45,8 @@ void main() {
         color = mix(color, horizon, haze);
     }
 
-    gl_FragColor = vec4(color * skyExposure, coverage);
+    // the haze's highlights are brought in as the sky's are, so the two meet at the horizon
+    gl_FragColor = vec4(skyHighlights(color * skyExposure), coverage);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     gl_FragColor.rgb = ditherOutput(gl_FragColor.rgb);

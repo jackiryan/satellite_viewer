@@ -64,12 +64,15 @@ const PARAMETERS = {
 };
 
 // The sky's exposure (on top of the renderer's) for the sun at a range of altitudes (degrees),
-// as [altitude, exposure]. The sky overhead darkens by about 2.5 times from a high sun to 10
-// degrees, 5 times more by sunset, and then by ten times every two degrees through civil
-// twilight. The exposure rises a little more slowly than that, so the day sky overhead shows as a
-// mid blue, twilight looks darker as it goes on, as it does to the eye, and the exposure stops
-// rising at the end of civil twilight, which leaves the night sky dark.
-const EXPOSURE_CURVE = [[20, 6.8], [10, 12], [5, 19], [0, 38], [-3, 120], [-6, 770], [-9, 2550]];
+// as [altitude, exposure]. The sky overhead brightens by about 2.5 times from 10 degrees to a
+// high sun, 5 times from sunset to 10 degrees, and darkens by ten times every two degrees
+// through civil twilight. The exposure changes more slowly than the sky does, the way the eye
+// adapts, so the sky on screen keeps getting brighter as the sun climbs: twilight looks darker as
+// it goes on, the day sky is a clear, bright blue (highlights near the sun and the horizon go
+// to white, see skyHighlights() in skyFromGround.glsl), and the exposure stops rising at the end
+// of civil twilight, which leaves the night sky dark. (An earlier curve fell faster than the sky
+// brightened, so the full day sky came out darker and greyer than at sunrise.)
+const EXPOSURE_CURVE = [[60, 9.5], [30, 13], [10, 16], [5, 21], [0, 38], [-3, 120], [-6, 770], [-9, 2550]];
 
 // Exposure for the sun at this altitude (degrees), from EXPOSURE_CURVE: linear in its logarithm
 // between the points, and constant beyond the ends
@@ -143,7 +146,6 @@ export class SkyDome {
                 ...this.uniforms,
                 starVisibility: new THREE.Uniform(0),
                 sunAngularRadius: new THREE.Uniform(this.parameters.sunAngularRadius),
-                sunExposure: new THREE.Uniform(1),
                 // center and radius (scene units) of the Moon, which can cover the Sun
                 moonSphere: new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0))
             },
@@ -196,10 +198,12 @@ export class SkyDome {
         scene.add(this.sky, this.ground);
     }
 
-    // "Hide Daylight": take the air's light away, to see the stars and satellites as if it were
-    // night. The Sun's disk stays, unreddened.
+    // "Hide Daylight": take the air away, to see the stars and satellites as if it were night.
+    // The sky, and the Sun's disk drawn in it, are hidden; the page shows the Sun as the
+    // satellites page does instead (sun.js).
     setDaylight(daylight) {
         this.daylight = daylight;
+        this.sky.visible = daylight;
         this.uniforms.daylight.value = daylight ? 1 : 0;
     }
 
@@ -216,7 +220,6 @@ export class SkyDome {
         this.uniforms.observerUp.value.copy(observer.up);
         this.uniforms.sunDirection.value.copy(sunDirection);
         this.uniforms.skyExposure.value = skyExposure(this.daylight ? sunAltitude : -90) / rendererExposure;
-        this.skyMaterial.uniforms.starVisibility.value = starVisibility(this.daylight ? sunAltitude : -90);
-        this.skyMaterial.uniforms.sunExposure.value = skyExposure(sunAltitude) / rendererExposure;
+        this.skyMaterial.uniforms.starVisibility.value = starVisibility(sunAltitude);
     }
 }

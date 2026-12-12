@@ -16,6 +16,7 @@
  *   -1.5  a black disk behind the Moon, so stars don't show through it
  *   -1    the daylight sky and the Sun's disk, which fade out the stars (skyDome.js)
  *    0.5  the Moon, added to the sky so its dark side shows the sky behind it
+ *    1    with the daylight hidden only, the Sun and its glare as on the satellites page (sun.js)
  *    1.5  the planets (planetMarkers.js)
  * then, in three's transparent pass, which comes after all of the above:
  *    2-3  satellites and their pass tracks, 50 the alt-az grid
@@ -32,6 +33,7 @@ import { getMoonEphemeris } from './moonephemeris.js';
 import { SimClock } from './simClock.js';
 import { Observer, celestialToScene, temeToScene, compassPoint } from './observer.js';
 import { SkyDome, limitingMagnitude } from './skyDome.js';
+import { Sun } from './sun.js';
 import { SkyViewControls } from './skyViewControls.js';
 import { SkyLabels } from './skyLabels.js';
 import { PlanetMarkers } from './planetMarkers.js';
@@ -43,7 +45,7 @@ import { LocationPicker, initialLocation } from './locationPicker.js';
 import starsVertexShader from './shaders/skybox/skyVertex.glsl';
 
 let camera, controls, scene, renderer, stats;
-let skybox, skyDome, moon, moonOccluder, planets, labels;
+let skybox, skyDome, moon, moonOccluder, sun, planets, labels;
 let groupMap, satellitePointer, locationPicker;
 
 const now = new Date();
@@ -135,6 +137,14 @@ function init() {
     moonOccluder.name = 'moonOccluder';
     moonOccluder.renderOrder = -1.5;
     scene.add(moonOccluder);
+
+    // With the daylight hidden, the sky (which draws the Sun's disk in daylight) is hidden too,
+    // and the Sun is drawn as on the satellites page, without the Earth: the ground hides it
+    // when it has set (see updateSunAndMoon)
+    sun = new Sun(now);
+    sun.material.uniforms.uEarth.value.set(0, 0, 0, 0);
+    sun.visible = false;
+    scene.add(sun);
 
     labels = new SkyLabels({
         container: document.getElementById('sky-labels'),
@@ -417,9 +427,14 @@ function updateSunAndMoon(date) {
     // The Sun is far enough away to be in the same direction from everywhere on Earth
     sunAltitude = observer.altAz(sunDirection).altitude;
 
+    sun.material.uniforms.uSunDirection.value.copy(sunDirection);
+    // the ground covers the Sun's disk once it has set, but not the glare around it
+    sun.visible = !daylight && sunAltitude > -1;
+
     moon.update(date);
     // so the Sun's disk goes out behind the Moon in a solar eclipse
     skyDome.setMoon(moon.moon.position, moon.parameters.radius);
+    sun.setMoon(moon.moon.position, moon.parameters.radius);
     moonOccluder.position.copy(moon.moon.position);
     moonDirection.copy(moon.moon.position).sub(camera.position).normalize();
     labels.setLabel('moon', 'Moon', moonDirection, 'sky-label-planet');
