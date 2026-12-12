@@ -14,12 +14,11 @@
  * Drawing order (lowest renderOrder first, opaque objects before transparent ones):
  *   -2    stars and Milky Way (skybox.js)
  *   -1.5  a black disk behind the Moon, so stars don't show through it
- *   -1    the daylight sky, which fades out the stars as it brightens (skyDome.js)
+ *   -1    the daylight sky and the Sun's disk, which fade out the stars (skyDome.js)
  *    0.5  the Moon, added to the sky so its dark side shows the sky behind it
- *    1    the Sun's disk and glare (sun.js), 1.5 the planets (planetMarkers.js)
+ *    1.5  the planets (planetMarkers.js)
  * then, in three's transparent pass, which comes after all of the above:
- *    1    constellation lines (constellations.js), 2-3 satellites and their pass tracks,
- *   50    the alt-az grid
+ *    2-3  satellites and their pass tracks, 50 the alt-az grid
  *  100    the ground, last, over everything below the horizon (skyDome.js)
  */
 import * as THREE from 'three';
@@ -29,7 +28,6 @@ import { initSatelliteSearch } from './satelliteSearch.js';
 import { initSky } from './skybox.js';
 import { renderPixelRatio } from './earth.js';
 import { Moon } from './moon.js';
-import { Sun } from './sun.js';
 import { getMoonEphemeris } from './moonephemeris.js';
 import { SimClock } from './simClock.js';
 import { Observer, celestialToScene, temeToScene, compassPoint } from './observer.js';
@@ -39,14 +37,13 @@ import { SkyLabels } from './skyLabels.js';
 import { PlanetMarkers } from './planetMarkers.js';
 import { SkySatelliteMap } from './skySatellites.js';
 import { SkySatellitePointer } from './skySatellitePointer.js';
-import { initConstellations } from './constellations.js';
 import { LocationPicker, initialLocation } from './locationPicker.js';
 // The star sphere's own vertex shader looks up the stars in model space, so the sphere can be
 // turned to the observer's sky (the satellites page's shader looks them up in world space)
 import starsVertexShader from './shaders/skybox/skyVertex.glsl';
 
 let camera, controls, scene, renderer, stats;
-let skybox, skyDome, moon, moonOccluder, sun, planets, labels, constellations;
+let skybox, skyDome, moon, moonOccluder, planets, labels;
 let groupMap, satellitePointer, locationPicker;
 
 const now = new Date();
@@ -70,6 +67,8 @@ const celestialRotation = new THREE.Quaternion();
 const sunDirection = new THREE.Vector3(1, 0, 0);
 const moonDirection = new THREE.Vector3();
 let sunAltitude = 0;
+const _moonFromCamera = new THREE.Vector3();
+const moonInSky = { direction: new THREE.Vector3(), angularRadius: 0 };
 let daylight = true;
 let lastFrameTime = performance.now();
 // drawing-buffer pixels per CSS pixel (renderPixelRatio, applied by onWindowResize)
@@ -137,11 +136,6 @@ function init() {
     moonOccluder.renderOrder = -1.5;
     scene.add(moonOccluder);
 
-    // The Sun, without the Earth: the ground hides it when it has set (see animate)
-    sun = new Sun(now);
-    sun.material.uniforms.uEarth.value.set(0, 0, 0, 0);
-    scene.add(sun);
-
     labels = new SkyLabels({
         container: document.getElementById('sky-labels'),
         scene,
@@ -151,25 +145,6 @@ function init() {
     labels.onResize();
     planets = new PlanetMarkers({ scene, labels });
 
-    initConstellations({ scene, camera, renderer }).then((overlay) => {
-        constellations = overlay;
-        // Nothing to name below the horizon, and a satellite under the pointer wins
-        constellations.ignore = (direction) =>
-            observer.altAz(direction).altitude < 0 || satellitePointer?.isHovering() === true;
-        // A tap on a satellite selects it; it shouldn't also name the constellation behind it
-        const onTap = constellations.onTap.bind(constellations);
-        constellations.onTap = (point) => {
-            const rect = renderer.domElement.getBoundingClientRect();
-            if (groupMap?.pick(rect.left + point.x, rect.top + point.y, camera, renderer.domElement, 24)) {
-                return;
-            }
-            onTap(point);
-        };
-        constellations.setEnabled(skybox?.isStarry() ?? true);
-    }).catch((error) => {
-        console.error('Failed to load the constellations:', error);
-    });
-
     locationPicker = new LocationPicker({
         latitude: observer.latitude,
         longitude: observer.longitude,
@@ -177,7 +152,9 @@ function init() {
             observer.setLocation(latitude, longitude);
             groupMap?.setObserverChanged();
             updateReadout();
-        }
+        },
+        // the map's day and night follow the page's clock
+        getDate: () => clock.now()
     });
 
     initSatellites();
@@ -351,7 +328,6 @@ function initSettingsMenu() {
             skybox.toggleStars();
             const starry = skybox.isStarry();
             starsButton.innerHTML = starry ? 'Hide Stars' : 'Show Stars';
-            constellations?.setEnabled(starry);
         }
     });
 
@@ -441,13 +417,9 @@ function updateSunAndMoon(date) {
     // The Sun is far enough away to be in the same direction from everywhere on Earth
     sunAltitude = observer.altAz(sunDirection).altitude;
 
-    sun.material.uniforms.uSunDirection.value.copy(sunDirection);
-    // the ground covers the Sun's disk once it has set, but not the glare around it
-    sun.visible = sunAltitude > -1;
-
     moon.update(date);
-    // so the Sun's disk and glare go out behind the Moon in a solar eclipse
-    sun.setMoon(moon.moon.position, moon.parameters.radius);
+    // so the Sun's disk goes out behind the Moon in a solar eclipse
+    skyDome.setMoon(moon.moon.position, moon.parameters.radius);
     moonOccluder.position.copy(moon.moon.position);
     moonDirection.copy(moon.moon.position).sub(camera.position).normalize();
     labels.setLabel('moon', 'Moon', moonDirection, 'sky-label-planet');
@@ -473,9 +445,6 @@ function animate() {
         skybox.quaternion.copy(celestialRotation);
         skybox.position.copy(camera.position);
     }
-    if (constellations !== undefined) {
-        constellations.group.quaternion.copy(celestialRotation);
-    }
 
     updateSunAndMoon(date);
     skyDome.update(camera, observer, sunDirection, sunAltitude, renderer.toneMappingExposure);
@@ -485,10 +454,16 @@ function animate() {
         groupMap.update(date);
     }
 
+    // drawing-buffer pixels per radian at the middle of the view, for the planets' true sizes
+    const pixelsPerRadian = renderer.domElement.height /
+        (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
+    _moonFromCamera.subVectors(moon.moon.position, camera.position);
+    const moonDistance = _moonFromCamera.length();
+    moonInSky.angularRadius = Math.asin(Math.min(1, moon.parameters.radius / moonDistance));
+    moonInSky.direction.copy(_moonFromCamera).divideScalar(moonDistance);
     planets.update(date, camera, celestialRotation,
-        limitingMagnitude(daylight ? sunAltitude : -90), drawingPixelRatio);
+        limitingMagnitude(daylight ? sunAltitude : -90), pixelsPerRadian, moonInSky);
     labels.update();
-    constellations?.update(deltaSeconds);
     satellitePointer?.update();
     updateReadout();
     stats.update();

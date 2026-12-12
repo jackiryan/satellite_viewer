@@ -4,6 +4,9 @@
  * from, in any of four ways: clicking or dragging on a world map, typing the coordinates, asking
  * the device where it is, or one of a few places to jump to.
  *
+ * The map also shows where it is day and where it is night at the page's time: the night side
+ * is shaded, through twilight, and a small sun marks where the Sun is overhead.
+ *
  * Whenever the user picks a place, the menu shows it, remembers it for the next visit, puts it
  * in the page's address (?lat=&lon=, so the view can be shared) and tells the page.
  */
@@ -22,6 +25,40 @@ const PLACE_TOLERANCE = 0.001;
 // How far the arrow keys move the marker on the map, in degrees (with Shift, the larger step)
 const KEY_STEP = 1;
 const KEY_STEP_LARGE = 10;
+
+// The day/night shading is drawn this many pixels across (and half as many down), then
+// stretched over the map; the line between day and night is soft anyway, so this is plenty
+const SHADE_WIDTH = 360;
+// While the menu is open, the shading is redrawn this often (ms) to follow the page's clock
+const SHADE_INTERVAL = 1000;
+// How dark the night side is at its darkest (the shading's opacity), and the Sun's altitude
+// (degrees) where the shading begins (the Sun on the horizon) and is full (the end of
+// nautical twilight)
+const NIGHT_OPACITY = 0.62;
+const TWILIGHT_START = 0.5;
+const TWILIGHT_END = -12;
+
+const DEG = Math.PI / 180;
+
+// Where the Sun is overhead at a time: { latitude, longitude } in degrees. The Astronomical
+// Almanac's low-precision formulas, good to about 0.01 degrees, which is far finer than the map.
+export function subsolarPoint(date) {
+    const n = date.getTime() / 86400000 + 2440587.5 - 2451545.0; // days since J2000.0
+    const meanLongitude = 280.460 + 0.9856474 * n;
+    const meanAnomaly = (357.528 + 0.9856003 * n) * DEG;
+    const eclipticLongitude = (meanLongitude + 1.915 * Math.sin(meanAnomaly) +
+        0.020 * Math.sin(2 * meanAnomaly)) * DEG;
+    const obliquity = (23.439 - 0.0000004 * n) * DEG;
+    const declination = Math.asin(Math.sin(obliquity) * Math.sin(eclipticLongitude));
+    const rightAscension = Math.atan2(Math.cos(obliquity) * Math.sin(eclipticLongitude),
+        Math.cos(eclipticLongitude));
+    // Greenwich mean sidereal time, degrees
+    const gmst = 280.46061837 + 360.98564736629 * n;
+    return {
+        latitude: declination / DEG,
+        longitude: wrapLongitude(((rightAscension / DEG - gmst) % 360 + 360) % 360)
+    };
+}
 
 // Rounds to 4 decimal places (about 11 m on the ground), which is as precise as the coordinate
 // inputs and the address go. Also turns -0 into 0, so it doesn't show as "-0".
@@ -111,9 +148,11 @@ function updateAddress(latitude, longitude) {
 }
 
 export class LocationPicker {
-    // onChange(latitude, longitude) is called whenever the user picks a place
-    constructor({ latitude, longitude, onChange }) {
+    // onChange(latitude, longitude) is called whenever the user picks a place; getDate() gives
+    // the page's time, for the day and night shown on the map
+    constructor({ latitude, longitude, onChange, getDate }) {
         this.onChange = onChange;
+        this.getDate = getDate ?? (() => new Date());
 
         // The "Location" button and the menu it opens
         this.toggle = document.getElementById('location-toggle');
@@ -126,6 +165,8 @@ export class LocationPicker {
         // The ways to pick a place
         this.map = document.getElementById('location-map');
         this.marker = document.getElementById('location-marker');
+        this.night = document.getElementById('location-night');
+        this.sunMarker = document.getElementById('location-sun');
         this.latitudeInput = document.getElementById('latitude-input');
         this.longitudeInput = document.getElementById('longitude-input');
         this.locateButton = document.getElementById('use-my-location');
@@ -138,6 +179,7 @@ export class LocationPicker {
 
         this.initDrawer();
         this.initMap();
+        this.initDaylight();
         this.initInputs();
         this.initLocate();
         this.initPlaces();
@@ -174,9 +216,12 @@ export class LocationPicker {
         this.toggle.setAttribute('aria-expanded', String(open));
 
         if (open) {
+            this.showDaylight();
+            this.shadeTimer = window.setInterval(() => this.showDaylight(), SHADE_INTERVAL);
             // lets the page close the settings menu, which the menu's backdrop would cover
             window.dispatchEvent(new CustomEvent('locationDrawerOpened'));
         } else {
+            window.clearInterval(this.shadeTimer);
             // a drag or a key held down on the map that never finished is dropped
             this.cancelPreview();
             if (this.drawer.contains(document.activeElement)) {
@@ -344,6 +389,54 @@ export class LocationPicker {
         });
         // a key let go somewhere else after the focus moved on still counts
         this.map.addEventListener('blur', () => this.commitPreview());
+    }
+
+    /* Day and night on the map, for the page's time. The night side is shaded by how far the
+       Sun is below the horizon there, from nothing with the Sun on the horizon to the darkest
+       at the end of nautical twilight, so the twilight band shows as a soft edge. */
+    initDaylight() {
+        this.shadeTimer = undefined;
+        this.night.width = SHADE_WIDTH;
+        this.night.height = SHADE_WIDTH / 2;
+        this.nightContext = this.night.getContext('2d');
+        this.nightImage = this.nightContext?.createImageData(this.night.width, this.night.height);
+        this.showDaylight();
+    }
+
+    showDaylight(date = this.getDate()) {
+        if (!this.nightImage || !(date instanceof Date) || !Number.isFinite(date.getTime())) {
+            return;
+        }
+        const sun = subsolarPoint(date);
+        const { width, height, data } = this.nightImage;
+        const sinDeclination = Math.sin(sun.latitude * DEG);
+        const cosDeclination = Math.cos(sun.latitude * DEG);
+        // the cosine of the hour angle of each column, from the Sun's longitude
+        const cosHourAngle = new Float32Array(width);
+        for (let x = 0; x < width; x++) {
+            const longitude = (x + 0.5) / width * 360 - 180;
+            cosHourAngle[x] = Math.cos((longitude - sun.longitude) * DEG);
+        }
+        for (let y = 0; y < height; y++) {
+            const latitude = (90 - (y + 0.5) / height * 180) * DEG;
+            const a = Math.sin(latitude) * sinDeclination;
+            const b = Math.cos(latitude) * cosDeclination;
+            for (let x = 0; x < width; x++) {
+                // the Sun's altitude there, degrees
+                const altitude = Math.asin(clamp(a + b * cosHourAngle[x], -1, 1)) / DEG;
+                const t = clamp((TWILIGHT_START - altitude) / (TWILIGHT_START - TWILIGHT_END), 0, 1);
+                const i = (y * width + x) * 4;
+                // a deep night blue, like the page's own dark slate
+                data[i] = 6;
+                data[i + 1] = 9;
+                data[i + 2] = 22;
+                data[i + 3] = Math.round(255 * NIGHT_OPACITY * t * t * (3 - 2 * t));
+            }
+        }
+        this.nightContext.putImageData(this.nightImage, 0, 0);
+
+        this.sunMarker.style.left = `${(sun.longitude + 180) / 360 * 100}%`;
+        this.sunMarker.style.top = `${(90 - sun.latitude) / 180 * 100}%`;
     }
 
     // Move the marker (and the label) to a place that isn't picked yet

@@ -160,7 +160,7 @@ export class SkySatellitePointer {
         this.controls.addEventListener('start', this.onDragStart);
     }
 
-    // Whether the pointer is over a satellite, so other things under it (the constellations)
+    // Whether the pointer is over a satellite, so anything else that shows tooltips
     // can leave it the tooltip
     isHovering() {
         return this.hovered !== null;

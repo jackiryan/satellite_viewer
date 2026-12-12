@@ -1,15 +1,21 @@
 /* planetMarkers.js - the five naked-eye planets on the sky view (skyview.js)
  *
- * Mercury, Venus, Mars, Jupiter and Saturn are drawn as points of light with a soft glow
- * (shaders/skyview/planet*.glsl), sized and brightened by their magnitude, and named with a
- * label (skyLabels.js). Their positions come from planets.js, in the J2000 frame of the star
- * map, and are turned into the scene with the same rotation as the stars (celestialToScene in
- * observer.js), so they sit among the stars they are seen against.
+ * Mercury, Venus, Mars, Jupiter and Saturn are drawn the way they look to the eye: as points of
+ * light, like bright stars (shaders/skyview/planet*.glsl). Each one is drawn at its true size in
+ * the sky, its disk worked out from its diameter and distance, which is far under a pixel unless
+ * the view is zoomed in a long way (Jupiter is about 45 arcseconds across, 1/40 of the Moon), so
+ * at most zooms a planet is a point about as wide as the brightest stars, brighter the brighter
+ * its magnitude. Zoomed in to a few degrees, Jupiter and Venus show as small disks.
+ *
+ * Their positions come from planets.js, in the J2000 frame of the star map, and are turned into
+ * the scene with the same rotation as the stars (celestialToScene in observer.js), so they sit
+ * among the stars they are seen against. Each one is named with a label (skyLabels.js).
  *
  * The sky hides a planet that is too faint for it: each one fades out as its magnitude nears
  * the faintest the eye can see in the sky as it is (limitingMagnitude in skyDome.js), so Venus
  * shows in the day sky near sunset, Jupiter soon after, and Mercury only in twilight's last
- * light. A planet below the horizon is drawn anyway and the ground, drawn last, covers it.
+ * light. A planet behind the Moon is hidden too. A planet below the horizon is drawn anyway and
+ * the ground, drawn last, covers it.
  */
 import * as THREE from 'three';
 import { getPlanetPositions, PLANETS } from './planets.js';
@@ -26,18 +32,27 @@ const PLANET_DISTANCE = 900;
 // second or more recomputes them.
 const RECOMPUTE_MS = 500;
 
-// The sprite's size (CSS pixels, core and glow together) for a magnitude: 2.2 px bigger per
-// magnitude brighter, from ~20 px for Venus at its brightest (-4.6) to 6 px for the faintest.
-// Mars at a distant conjunction is about +1.8; Mercury can be fainter still, but by then it is
-// lost in the twilight.
-function spriteSize(magnitude) {
-    return THREE.MathUtils.clamp(10 - 2.2 * magnitude, 6, 20);
-}
+// Each planet's equatorial diameter, km (IAU 2015 values; Saturn without its rings)
+const DIAMETER_KM = {
+    Mercury: 4879,
+    Venus: 12104,
+    Mars: 6792,
+    Jupiter: 142984,
+    Saturn: 120536
+};
+const KM_PER_AU = 149597870.7;
 
-// How bright the sprite is drawn, before fading: brighter planets look a little hotter, but
-// mostly they look bigger (the core saturates on screen anyway)
-function spriteBrightness(magnitude) {
-    return THREE.MathUtils.clamp(1 - 0.08 * magnitude, 0.8, 1.35);
+// A point of light is never drawn narrower than this, in drawing-buffer pixels (the radius of
+// its core): a planet's disk is far under a pixel at most zooms, but on screen the light still
+// covers a pixel or two, as a star's does
+const MIN_RADIUS_PX = 0.7;
+
+// How bright a planet's point is drawn for its magnitude, before fading: 2.5 times brighter
+// per magnitude, 1 (full white on screen) at magnitude 0, up to 4 for the brightest, so that
+// Venus and Jupiter burn out a little wider than Saturn or Mars. Past 1 the core saturates and
+// only the soft edge around it gets brighter, the way a bright star looks bigger to the eye.
+function pointBrightness(magnitude) {
+    return THREE.MathUtils.clamp(Math.pow(10, -0.4 * magnitude), 0.25, 4);
 }
 
 // How much of a planet shows with the eye able to see down to limitingMagnitude: all of it
@@ -75,11 +90,11 @@ export class PlanetMarkers {
         this.geometry.setAttribute('size', new THREE.BufferAttribute(this.sizes, 1));
         this.geometry.setAttribute('brightness', new THREE.BufferAttribute(this.brightness, 1));
 
+        this.radii = new Float32Array(count);
+        this.geometry.setAttribute('radius', new THREE.BufferAttribute(this.radii, 1));
+
         this.material = new THREE.ShaderMaterial({
             name: 'PlanetShader',
-            uniforms: {
-                pixelRatio: new THREE.Uniform(1)
-            },
             vertexShader: planetVertexShader,
             fragmentShader: planetFragmentShader,
             // the planets' light adds to the sky's, so they show on a twilight or day sky
@@ -93,7 +108,7 @@ export class PlanetMarkers {
         this.points.name = 'planets';
         // the points move with the camera every frame, so their bounding sphere would be stale
         this.points.frustumCulled = false;
-        // after the sky dome (-1), the Moon and the Sun (0-1), before the satellites (2)
+        // after the sky dome and the Sun (-1) and the Moon (0.5), before the satellites (2)
         this.points.renderOrder = 1.5;
         scene.add(this.points);
 
@@ -105,6 +120,7 @@ export class PlanetMarkers {
             world: new THREE.Vector3(),
             direction: new THREE.Vector3(), // in the scene, this frame
             magnitude: 0,
+            angularRadius: 0, // radians
             visibility: 0
         }));
         this.computedAt = NaN;
@@ -115,23 +131,25 @@ export class PlanetMarkers {
     //   camera             the sky view's camera, at the observer
     //   celestialQuat      celestialToScene(date) from observer.js
     //   limitingMagnitude  faintest magnitude the eye can see now (skyDome.js)
-    //   pixelRatio         the renderer's pixel ratio (CSS pixels to drawing-buffer pixels)
-    update(date, camera, celestialQuat, limitingMagnitude, pixelRatio) {
+    //   pixelsPerRadian    drawing-buffer pixels per radian at the middle of the view
+    //   moon               optional { direction, angularRadius }: the Moon as seen from the
+    //                      camera (a unit vector in the scene, radians), to hide planets it covers
+    update(date, camera, celestialQuat, limitingMagnitude, pixelsPerRadian, moon) {
         if (!this.visible) return;
 
         const time = date.getTime();
         if (!(Math.abs(time - this.computedAt) < RECOMPUTE_MS)) {
             this.computedAt = time;
             const results = getPlanetPositions(date);
-            results.forEach(({ direction: [x, y, z], magnitude }, i) => {
+            results.forEach(({ direction: [x, y, z], magnitude, distanceAu }, i) => {
                 const planet = this.planets[i];
                 // J2000 -> the star map's world: (x, z, -y)
                 planet.world.set(x, z, -y);
                 planet.magnitude = magnitude;
+                planet.angularRadius = 0.5 * DIAMETER_KM[planet.name] / (distanceAu * KM_PER_AU);
             });
         }
 
-        this.material.uniforms.pixelRatio.value = pixelRatio;
         this.planets.forEach((planet, i) => {
             planet.direction.copy(planet.world).applyQuaternion(celestialQuat);
             this.positions[i * 3] = camera.position.x + planet.direction.x * PLANET_DISTANCE;
@@ -139,8 +157,18 @@ export class PlanetMarkers {
             this.positions[i * 3 + 2] = camera.position.z + planet.direction.z * PLANET_DISTANCE;
 
             planet.visibility = planetVisibility(planet.magnitude, limitingMagnitude);
-            this.sizes[i] = spriteSize(planet.magnitude);
-            this.brightness[i] = spriteBrightness(planet.magnitude) * planet.visibility;
+            if (moon && planet.direction.angleTo(moon.direction) < moon.angularRadius) {
+                planet.visibility = 0; // occulted by the Moon
+            }
+            const radius = Math.max(planet.angularRadius * pixelsPerRadian, MIN_RADIUS_PX);
+            this.radii[i] = radius;
+            // the sprite holds the disk and a soft edge two pixels wide around it
+            this.sizes[i] = 2 * (radius + 2.5);
+            // a disk drawn wider than the smallest point spreads the same light over more
+            // pixels, so it is dimmer per pixel, but never dimmer than a plain white disk
+            const brightness = pointBrightness(planet.magnitude);
+            const spread = (MIN_RADIUS_PX / radius) ** 2;
+            this.brightness[i] = Math.max(brightness * spread, Math.min(brightness, 1)) * planet.visibility;
 
             this.labels?.setLabel(planet.labelId, planet.name,
                 planet.visibility >= MIN_LABELLED_VISIBILITY ? planet.direction : null, 'sky-label-planet');
@@ -148,6 +176,7 @@ export class PlanetMarkers {
         this.geometry.attributes.position.needsUpdate = true;
         this.geometry.attributes.size.needsUpdate = true;
         this.geometry.attributes.brightness.needsUpdate = true;
+        this.geometry.attributes.radius.needsUpdate = true;
     }
 
     // The planets as last drawn: name, scene direction, magnitude and visibility (0-1), e.g.

@@ -81,7 +81,6 @@
         back. The Blue Marble is the map in the Location menu.-->
     <link rel="preload" href="./skybox/StarData_1024x1024_16bit.png" as="fetch" crossorigin="anonymous">
     <link rel="preload" href="./skybox/milkyway_2020_1024x512.avif" as="fetch" crossorigin="anonymous">
-    <link rel="preload" href="./skybox/constellations.json" as="fetch" crossorigin="anonymous">
     <link rel="preload" href="./groups/index.json" as="fetch" crossorigin="anonymous">
     <link rel="preload" href="./groups/stations.json" as="fetch" crossorigin="anonymous">
     <link rel="preload" href="./groups/starlink.json" as="fetch" crossorigin="anonymous">
@@ -235,6 +234,9 @@
                             <img src="./BlueMarble_2048x1024.avif" width="2048" height="1024"
                                 alt="Map of the world. Click or tap to choose where the sky is seen from."
                                 loading="lazy" decoding="async" draggable="false">
+                            <!-- night and twilight at the page's time, and where the Sun is overhead -->
+                            <canvas id="location-night" class="location-night" aria-hidden="true"></canvas>
+                            <span id="location-sun" class="location-sun" aria-hidden="true"></span>
                             <span id="location-marker" class="location-marker" aria-hidden="true"></span>
                         </div>
                     </section>

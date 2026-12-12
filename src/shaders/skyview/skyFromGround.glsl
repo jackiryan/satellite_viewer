@@ -28,6 +28,7 @@
 #endif
 
 uniform vec3 observerUp;   // the zenith at the observer, in the scene
+uniform float skySaturation; // saturation of the air's light about its luminance (skyDome.js)
 
 // Sunlight scattered toward an observer at `origin` (on the ground) along dir, which must point
 // at or above the horizon, in radiance units (a white Lambertian surface under the overhead sun
@@ -74,5 +75,7 @@ vec3 skyFromGround(vec3 origin, vec3 dir, out vec3 transmittance) {
         prevDist = dist;
     }
     transmittance = prevT;
-    return inscatter * sunColor * (1.0 + multipleScattering * (1.0 - transmittance));
+    vec3 color = inscatter * sunColor * (1.0 + multipleScattering * (1.0 - transmittance));
+    float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    return max(mix(vec3(luminance), color, skySaturation), 0.0);
 }
