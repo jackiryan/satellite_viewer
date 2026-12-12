@@ -278,3 +278,16 @@ export function getMoonEphemeris(date) {
         moonToTeme: moonOrientation(days, centuries, nut)
     };
 }
+
+/**
+ * Rotation from ICRF/J2000 to TEME at a given time: precession and nutation since J2000. The
+ * star map and the planets (planets.js) are in J2000, the satellites and the Earth in TEME;
+ * skyview.js turns the one into the other with this.
+ *
+ * @param {Date} date - UTC time
+ * @returns {number[]} row-major 3x3 rotation matrix (TEME = M * ICRF)
+ */
+export function getIcrfToTeme(date) {
+    const { centuries } = timeSinceJ2000(date);
+    return icrfToTemeMatrix(centuries, nutation(centuries));
+}

@@ -1091,3 +1091,417 @@ a, button, input, select {
         transition: none;
     }
 }
+
+/**
+ * Location menu (locationPicker.js), on the sky view page
+ *
+ * The "Location" button (#location-toggle) sits between the "Satellites" button
+ * and the clock, and drops a menu down over the scene in the same way: a world
+ * map to click on, the coordinates to type in, "Use My Location", and a few
+ * places to jump to. It shares the .group-toggle, .group-drawer and .drawer-*
+ * rules above; only what differs is here. On phones the button is just its pin
+ * and the menu spans the screen; on wider screens the button shows the place
+ * and the menu hangs from it.
+ */
+
+/* Only as wide as the button; the "Satellites" button beside it takes the rest of the room */
+.location-frame {
+    flex: 0 0 auto;
+}
+
+.group-toggle.location-toggle {
+    flex: 0 0 2.75rem;
+    width: 2.75rem;
+    padding: 0;
+    /* Not a container, so the "Satellites" button's container queries, which show and hide
+       its icon and label as its width changes, don't apply here */
+    container-type: normal;
+}
+
+.location-toggle .group-toggle-icon {
+    display: block;
+}
+
+.location-toggle .group-toggle-icon .pin {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75px;
+    stroke-linejoin: round;
+}
+
+.location-toggle .group-toggle-icon .pin-dot {
+    fill: currentColor;
+}
+
+/* Just the pin on phones */
+.location-toggle .location-label {
+    display: none;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* The map: the whole world, which is twice as wide as it is tall */
+.location-map {
+    position: relative;
+    aspect-ratio: 2 / 1;
+    overflow: hidden;
+    border-radius: 0.5rem;
+    background-color: var(--slate-850);
+    cursor: crosshair;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    /* a drag on the map moves the marker rather than scrolling the menu */
+    touch-action: none;
+}
+
+.location-map:focus {
+    outline: none;
+}
+
+.location-map:focus-visible {
+    outline: var(--border-width) solid var(--blue-250);
+    outline-offset: var(--border-width);
+}
+
+.location-map img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    -webkit-user-drag: none;
+}
+
+/* Where the sky is seen from: a ring, outlined so it shows over land, sea and ice alike */
+.location-marker {
+    position: absolute;
+    width: 0.875rem;
+    height: 0.875rem;
+    box-sizing: border-box;
+    border: var(--border-width) solid var(--blue-250);
+    border-radius: 50%;
+    box-shadow: 0 0 0 1.5px rgba(14, 17, 24, 0.85), inset 0 0 0 1.5px rgba(14, 17, 24, 0.85);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+
+/* The coordinates, side by side */
+.location-coordinates {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--spacing-narrow);
+}
+
+.location-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--spacing-xnarrow);
+    min-width: 0;
+}
+
+.location-field-label,
+.location-field-hint {
+    font-size: 0.8125rem;
+    color: var(--slate-200);
+    user-select: none;
+}
+
+.location-field-hint {
+    font-size: 0.75rem;
+    font-weight: 300;
+    color: var(--slate-600);
+}
+
+/* Styled like the search bar */
+.location-input {
+    width: 100%;
+    min-width: 0;
+    height: 2.5rem;
+    box-sizing: border-box;
+    padding: 0 0.75rem;
+    background-color: var(--slate-950);
+    border: var(--border-width) solid var(--slate-850);
+    border-radius: 0.5rem;
+    outline: none;
+    color: var(--slate-50);
+    font: inherit;
+    /* 16px or more keeps iOS from zooming in when the input gets the focus */
+    font-size: 1rem;
+    transition: border-color 0.1s ease-out;
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+
+.location-input:focus {
+    border-color: var(--slate-600);
+}
+
+.location-input:invalid {
+    border-color: var(--slate-700);
+}
+
+/* The arrows of a number field are too small to be useful and crowd the value */
+.location-input::-webkit-inner-spin-button,
+.location-input::-webkit-outer-spin-button {
+    margin: 0;
+    -webkit-appearance: none;
+}
+
+/* "Use My Location", across the menu */
+.menu-button.location-locate {
+    width: 100%;
+    height: 2.5rem;
+    margin-top: 0.625rem;
+    font: inherit;
+    font-weight: 700;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.menu-button.location-locate[hidden] {
+    display: none;
+}
+
+/* Why the device's location couldn't be used */
+.location-status {
+    margin-top: 0.375rem;
+}
+
+.location-status:empty {
+    display: none;
+}
+
+/* The places, as buttons like the satellite groups' */
+.location-place {
+    width: 100%;
+    font: inherit;
+    font-weight: 700;
+    text-align: left;
+}
+
+.location-place .group-count {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+/* On the smallest phones the pin gives up some of its room to the "Satellites" button */
+@media only screen and (max-width: 359px) {
+    .group-toggle.location-toggle {
+        flex-basis: 2.25rem;
+        width: 2.25rem;
+        margin: 0 var(--spacing-xnarrow);
+    }
+}
+
+/* On wider screens the menu hangs from the button. It lines up with the button's right edge,
+   so that it opens over the header's other buttons rather than off the side of the screen. */
+@media only screen and (min-width: 768px) {
+    .location-frame {
+        flex-shrink: 0;
+    }
+
+    .location-drawer {
+        left: auto;
+        right: var(--spacing-narrow);
+    }
+}
+
+/* With room to spare (below this the search bar would be squeezed), the button shows the place */
+@media only screen and (min-width: 960px) {
+    .group-toggle.location-toggle {
+        flex: 0 1 auto;
+        width: auto;
+        max-width: 12.5rem;
+        padding: 0 var(--spacing-narrow);
+    }
+
+    .location-toggle .location-label {
+        display: inline;
+        font-size: 0.875rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .location-input {
+        transition: none;
+    }
+}
+
+/* Sky view page: labels, readout and time input (skyLabels.js, skyview.js) */
+
+/* The layer of names over the sky. Like the canvas it has no top or left, so it starts where
+   the canvas does, just under the header, and is the same size. skyLabels.js moves each label
+   with a transform and reads this layer's size only when the window is resized. */
+.sky-labels {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    /* over the canvas (z-index -1), under the satellite tooltips and the menus */
+    z-index: 0;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+/* A name on the sky. The dark halo keeps it readable on a pale day sky and a bright twilight as
+   well as on the night sky. */
+.sky-label {
+    position: absolute;
+    top: 0;
+    left: 0;
+    white-space: nowrap;
+    font-family: 'AudioLink Mono', monospace;
+    font-size: 0.75rem;
+    line-height: 1;
+    color: var(--slate-100);
+    text-shadow:
+        0 0 0.125rem rgba(14, 17, 24, 0.95),
+        0 0.0625rem 0.1875rem rgba(14, 17, 24, 0.8),
+        0 0 0.5rem rgba(14, 17, 24, 0.55);
+    will-change: transform;
+}
+
+/* The compass points stand on the horizon: the padding lifts the text clear of it */
+.sky-label-compass {
+    padding-bottom: 0.375rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    color: var(--slate-150);
+}
+
+/* N, E, S and W */
+.sky-label-cardinal {
+    font-size: 0.9375rem;
+    color: var(--slate-50);
+}
+
+.sky-label-planet {
+    font-weight: 300;
+    letter-spacing: 0.02em;
+}
+
+/* Where the view is pointing ("Looking NE · 42° up"), and the button that turns it back to
+   the horizon. On phones it sits above the search bar, which floats at the bottom of the
+   screen; on wider screens the search bar is in the header, and it drops to the bottom. */
+.view-readout {
+    position: fixed;
+    left: 50%;
+    bottom: calc(0.75rem + 2.5rem + var(--spacing-narrow));
+    transform: translateX(-50%);
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-narrow);
+    max-width: calc(100% - 1.5rem);
+    box-sizing: border-box;
+    padding: var(--spacing-xnarrow) var(--spacing-xnarrow) var(--spacing-xnarrow) 0.75rem;
+    background-color: rgba(14, 17, 24, 0.72);
+    border: var(--border-thin) solid var(--slate-850);
+    border-radius: 0.5rem;
+    font-size: 0.8125rem;
+    color: var(--slate-100);
+    white-space: nowrap;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.view-readout:empty {
+    display: none;
+}
+
+/* with no button beside the text, the padding is even all round */
+.view-readout:not(:has(button)) {
+    padding-right: 0.75rem;
+}
+
+.view-readout button {
+    height: 1.75rem;
+    padding: 0 var(--spacing-narrow);
+    border: none;
+    border-radius: 0.375rem;
+    background-color: var(--blue-600);
+    color: var(--slate-50);
+    font: inherit;
+    font-weight: 700;
+    cursor: pointer;
+    pointer-events: auto;
+    transition: background-color 0.1s ease-out;
+    -webkit-tap-highlight-color: transparent;
+}
+
+.view-readout button[hidden] {
+    display: none;
+}
+
+@media (hover: hover) {
+    .view-readout button:hover {
+        background-color: var(--blue-350);
+    }
+}
+
+@media only screen and (min-width: 768px) {
+    .view-readout {
+        bottom: 0.75rem;
+    }
+}
+
+/* "Go To Time" in the settings menu, styled like the search bar and the Location menu's fields */
+#set-time-component {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--spacing-xnarrow);
+}
+
+.time-input {
+    width: 100%;
+    max-width: 16rem;
+    min-width: 0;
+    height: 2.25rem;
+    box-sizing: border-box;
+    padding: 0 var(--spacing-narrow);
+    background-color: var(--slate-950);
+    border: var(--border-width) solid var(--slate-850);
+    border-radius: 0.5rem;
+    outline: none;
+    color: var(--slate-50);
+    font: inherit;
+    /* 16px or more keeps iOS from zooming in when the input gets the focus */
+    font-size: 1rem;
+    /* a light calendar icon and picker, to suit the dark menu */
+    color-scheme: dark;
+    transition: border-color 0.1s ease-out;
+}
+
+.time-input:focus {
+    border-color: var(--slate-600);
+}
+
+.time-input::-webkit-calendar-picker-indicator {
+    cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .view-readout button,
+    .time-input {
+        transition: none;
+    }
+}
+
+/* Sky view: the notice that a satellite picked in the search bar is below the horizon, and when
+   it rises (skySatellitePointer.js) */
+.sky-satellite-notice {
+    position: fixed;
+    top: calc(var(--header-height) + 0.75rem);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1;
+    max-width: calc(100% - 1.5rem);
+    box-sizing: border-box;
+    border-radius: 3px;
+    text-align: center;
+    pointer-events: none;
+    user-select: none;
+}

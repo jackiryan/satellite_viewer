@@ -49,6 +49,7 @@ export default defineConfig({
                 main: resolve(__dirname, 'src/index.html'),
                 satellites: resolve(__dirname, 'src/satellites.html'),
                 nightSky: resolve(__dirname, 'src/nightsky.html'),
+                skyView: resolve(__dirname, 'src/skyview.html'),
                 notFound: resolve(__dirname, 'src/custom_404.html'),
             },
             output: {

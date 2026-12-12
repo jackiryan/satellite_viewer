@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <meta name="description" content="Sky View: the satellites, stars and planets over any place on Earth">
+    <meta name="keywords"
+        content="Three.js, WebGL, satellite visualization, 3D orbit viewer, immersive 3D, data visualization, NASA JPL, data scientist, data visualization developer, satellite tracking, space visualization, interactive space simulation, satellite orbits, WebGL shaders, 3D rendering, JavaScript, NASA developer, data science, satellite data, real-time 3D visualization, space technology">
+    <meta name="author" content="Jacqueline Ryan">
+    <meta name="robots" content="index, follow">
+    <title>Sky View | jackiepi.xyz</title>
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+    <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32x32.png">
+    <link rel="icon" type="image/png" sizes="16x16" href="./favicon-16x16.png">
+    <link rel="manifest" href="./site.webmanifest">
+    <!--Bold (the clock) and Regular are used as soon as the page paints; preloading them saves
+        waiting for fonts.css, which loads without blocking rendering. Light is only used in
+        tooltips and the group drawer, so it's left to download when idle.-->
+    <link rel="preload" href="./fonts/AudioLinkMono-Bold.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+    <link rel="preload" href="./fonts/AudioLinkMono-Regular.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+    <link rel="prefetch" href="./fonts/AudioLinkMono-Light.woff2" as="font" type="font/woff2" crossorigin="anonymous">
+    <style>
+        body,
+        html {
+            margin: 0;
+            padding: 0;
+            font-family: 'AudioLink Mono', monospace;
+            background-color: #0e1118;
+        }
+
+        header {
+            display: flex;
+            border-bottom: 0.125rem solid #202632;
+            height: 50px;
+        }
+
+        .hidden,
+        .drawer-backdrop,
+        .drawer-header {
+            display: none;
+        }
+
+        .menu-toggle {
+            background-color: #202632;
+            position: relative;
+            bottom: 0px;
+            left: 50%;
+            display: flex;
+            cursor: pointer;
+            align-items: center;
+            justify-content: center;
+            width: 3rem;
+            height: 1.5rem;
+            border-radius: 0 0 1.5rem 1.5rem;
+        }
+
+        .clock {
+            text-align: right;
+            user-select: none;
+            padding-left: 0rem;
+        }
+
+        #clock-time {
+            margin-left: 0.5rem;
+        }
+
+        .bold {
+            font-weight: 700;
+            font-size: large;
+        }
+    </style>
+    <!--Loaded as ordinary (render-blocking) stylesheets: loading them with media="print" and
+        switching to "all" on load let the first paint go out without them whenever the main
+        thread was busy (it usually is, starting WebGL), and the header then jumped into place,
+        which was nearly all of the page's layout shift. They are small and found right away.-->
+    <link rel="stylesheet" href="/css/fonts.css">
+    <link rel="stylesheet" href="/css/main.css">
+    <!--images are preloaded as fetch instead of as image to comply with ImageBitmapLoader. The
+        star field is the largest of these, but here it is most of the scene, so it is not held
+        back. The Blue Marble is the map in the Location menu.-->
+    <link rel="preload" href="./skybox/StarData_1024x1024_16bit.png" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="./skybox/milkyway_2020_1024x512.avif" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="./skybox/constellations.json" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="./groups/index.json" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="./groups/stations.json" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="./groups/starlink.json" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="./lroc_color_poles_thm.avif" as="fetch" crossorigin="anonymous">
+    <link rel="prefetch" href="./BlueMarble_2048x1024.avif" as="image">
+    <script type="module" src="./skyview.js" defer></script>
+    <meta property="og:title" content="Sky View">
+    <meta property="og:description" content="Look up from anywhere on Earth: satellites, stars, planets and the Moon in the sky at any time">
+    <meta property="og:image" content="https://jackiepi.xyz/preview_image.jpg">
+    <meta property="og:url" content="https://jackiepi.xyz/skyview.html">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="jackiepi.xyz">
+</head>
+
+<body>
+    <header>
+        <div id="logo-frame" class="container-narrow border-right">
+            <a aria-label="Jackiepi homepage" href="/">
+                <svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+                    <defs>
+                        <style>
+                            .cls-2 {
+                                fill: #eff1f4;
+                            }
+                        </style>
+                    </defs>
+                    <g id="Layer_2">
+                        <rect class="icon-bg" width="256" height="256" rx="30.06" ry="30.06" />
+                    </g>
+                    <g id="Layer_1">
+                        <g>
+                            <g id="letter_x5F_j">
+                                <path class="cls-2"
+                                    d="M40.3,232.74c-8.31-.9-14.69-3.42-19.14-7.57-4.45-4.15-6.16-9.75-5.15-16.8.55-3.79,2.02-7.16,4.4-10.14,2.39-2.98,5.51-4.25,9.37-3.84s6.42,2,7.68,4.76c1.26,2.76,1.95,5.8,2.07,9.13.12,3.33.37,6.29.75,8.86.38,2.57,1.69,3.99,3.91,4.23,2.08.22,4.18-.77,6.31-2.99,2.13-2.22,4.27-5.27,6.41-9.14,2.14-3.87,4.16-8.2,6.06-12.97,1.9-4.78,3.69-9.65,5.39-14.62,1.7-4.97,3.16-9.65,4.41-14.07l26.82-85.42c.92-3.22,1.54-5.95,1.86-8.19.25-1.72.04-3.4-.63-5.05-.67-1.64-2.48-2.63-5.45-2.95-1.93-.21-4.48-.31-7.64-.3l1.34-9.29,35.81.98,9.13.99-31.21,101.72c-1.94,6.08-4.16,12.61-6.68,19.59-2.52,6.98-5.53,13.77-9.05,20.38-3.52,6.61-7.5,12.51-11.94,17.71-4.45,5.19-9.55,9.19-15.3,11.98-5.76,2.78-12.27,3.79-19.54,3Z" />
+                                <path class="cls-2"
+                                    d="M124.63,38.03c-4.94,0-8.83-1.36-11.67-4.09-2.85-2.72-4.27-6.37-4.27-10.93s1.42-8.47,4.27-11.26c2.84-2.79,6.73-4.2,11.67-4.2s9.02,1.4,11.79,4.2c2.77,2.8,4.15,6.48,4.15,11.04s-1.39,8.43-4.15,11.15c-2.77,2.73-6.7,4.09-11.79,4.09Z" />
+                            </g>
+                            <path class="cls-2"
+                                d="M55.48,99.63l-8.57-5.12c7.19-14.5,17.08-25.54,29.66-33.12,12.58-7.57,26.81-11.36,42.67-11.36,10.57,0,20.73.21,30.46.64,9.72.43,19.77.64,30.14.64,9.09,0,18.03-.1,26.81-.32,8.77-.21,17.5-.75,26.18-1.6l3.17,3.52c-.63,3.2-2.17,7.31-4.6,12.32-2.44,5.01-5.82,9.44-10.16,13.28-4.34,3.84-10.21,5.76-17.61,5.76-3.8,0-7.83-.1-12.05-.32-4.23-.21-8.14-.43-11.74-.64-3.6-.21-6.66-.32-9.2-.32-5.29,0-11.32-.1-18.08-.32-6.77-.21-13.22-.37-19.35-.48-6.14-.11-11.1-.16-14.91-.16-10.37,0-18.88.11-25.54.32-6.66.21-12.11.91-16.34,2.08-4.23,1.17-7.93,2.93-11.1,5.28-3.17,2.35-6.45,5.65-9.83,9.92Z" />
+                            <path class="cls-2"
+                                d="M168.48,193.25c-7.58.68-13.41-.94-17.48-4.84-4.07-3.91-6.43-9.51-7.08-16.81-.74-8.28.1-17.25,2.53-26.91,2.42-9.66,5.67-20.23,9.74-31.73,4.07-11.5,8.17-23.69,12.33-36.59l15.09,1.33c-1.16,3.68-2.56,8.73-4.22,15.14-1.66,6.41-3.28,13.22-4.86,20.41-1.58,7.2-2.83,14.12-3.71,20.76-.89,6.64-1.14,12.13-.76,16.47.35,3.95,1.51,7.42,3.48,10.42,1.97,3.01,5.37,4.29,10.22,3.86,6.53-.58,11.33-2.06,14.42-4.42,3.08-2.36,6.09-4.87,9.04-7.52l6.8,4.76c-2.89,5.63-6.55,11.07-10.96,16.34-4.42,5.27-9.49,9.65-15.23,13.14-5.74,3.49-12.19,5.57-19.35,6.21Z" />
+                        </g>
+                    </g>
+                </svg>
+            </a>
+        </div>
+        <!-- Satellite search (satelliteSearch.js): in the header on wider screens, and floating at
+             the bottom of the screen on phones. satelliteSearch.js enables it once the groups
+             have loaded. -->
+        <div id="satellite-search" class="satellite-search" role="search">
+            <div id="search-panel" class="search-panel" hidden>
+                <ul id="search-results" class="search-results" role="listbox" aria-label="Matching satellites"></ul>
+                <div id="search-status" class="search-status" role="status"></div>
+            </div>
+            <div class="search-field">
+                <svg class="search-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">
+                    <circle cx="6.75" cy="6.75" r="5" />
+                    <path d="M10.5,10.5l4,4" />
+                </svg>
+                <input id="search-input" type="text" role="combobox" placeholder="Search satellites"
+                    aria-label="Search satellites" aria-autocomplete="list" aria-expanded="false"
+                    aria-controls="search-results" autocomplete="off" autocapitalize="off" autocorrect="off"
+                    spellcheck="false" enterkeyhint="search" disabled>
+                <button id="search-clear" class="search-clear" type="button" aria-label="Clear search" hidden>
+                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="M4,4l8,8M12,4L4,12" />
+                    </svg>
+                </button>
+            </div>
+        </div>
+        <div id="button-frame" class="button-frame">
+            <!-- Opens the Satellites menu. buttonGroup.js enables it once the groups have loaded. -->
+            <button id="group-toggle" class="group-toggle" type="button" aria-expanded="false"
+                aria-controls="group-drawer" aria-label="Satellites" disabled>
+                <span class="group-toggle-inner">
+                    <svg class="group-toggle-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                        <circle class="orbit" cx="12" cy="12" r="9.5" />
+                        <circle class="body" cx="12" cy="12" r="3.75" />
+                        <circle class="body" cx="18.7" cy="5.3" r="2.1" />
+                    </svg>
+                    <span class="group-toggle-label">Satellites</span>
+                    <span id="group-count" class="group-count-badge"></span>
+                    <svg class="group-toggle-chevron" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 12" aria-hidden="true">
+                        <path class="icon-stroke" d="M25.31,2.5l-11.41,7.38L2.5,2.5" />
+                    </svg>
+                </span>
+            </button>
+            <div id="group-drawer-backdrop" class="drawer-backdrop"></div>
+            <!-- The Satellites menu, which drops down over the scene: the selected satellites,
+                 when there are any, then the satellite groups -->
+            <div id="group-drawer" class="group-drawer">
+                <div class="drawer-header">
+                    <div>
+                        <span class="drawer-title">Satellites</span>
+                        <span id="group-summary" class="drawer-summary"></span>
+                    </div>
+                    <button id="group-drawer-close" class="drawer-close" type="button" aria-label="Close the Satellites menu">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M3,3l10,10M13,3L3,13" />
+                        </svg>
+                    </button>
+                </div>
+                <div class="drawer-body">
+                    <section id="selected-section" class="drawer-section" aria-labelledby="selected-title" hidden>
+                        <h2 id="selected-title" class="drawer-section-title">Selected</h2>
+                        <ul id="selected-list" class="selected-list"></ul>
+                    </section>
+                    <section class="drawer-section" aria-labelledby="groups-title">
+                        <h2 id="groups-title" class="drawer-section-title">Groups</h2>
+                        <div class="button-flex"></div>
+                    </section>
+                </div>
+            </div>
+        </div>
+        <!-- The "Location" button and its menu (locationPicker.js), where the sky is seen from -->
+        <div id="location-frame" class="button-frame location-frame">
+            <!-- Opens the Location menu. locationPicker.js fills in the label with the place the
+                 sky is seen from. -->
+            <button id="location-toggle" class="group-toggle location-toggle" type="button" aria-expanded="false"
+                aria-controls="location-drawer" aria-label="Location">
+                <span class="group-toggle-inner">
+                    <svg class="group-toggle-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                        <path class="pin" d="M12,21.5c0,0-6.75-6.4-6.75-11.75a6.75,6.75,0,0,1,13.5,0C18.75,15.1,12,21.5,12,21.5Z" />
+                        <circle class="pin-dot" cx="12" cy="9.75" r="2.5" />
+                    </svg>
+                    <span id="location-label" class="group-toggle-label location-label">34.20° N, 118.17° W</span>
+                </span>
+            </button>
+            <div id="location-drawer-backdrop" class="drawer-backdrop"></div>
+            <!-- The Location menu, which drops down over the scene: a map to click on, the
+                 coordinates to type in, the device's own location, and a few places to jump to -->
+            <div id="location-drawer" class="group-drawer location-drawer">
+                <div class="drawer-header">
+                    <div>
+                        <span class="drawer-title">Location</span>
+                        <span id="location-summary" class="drawer-summary"></span>
+                    </div>
+                    <button id="location-drawer-close" class="drawer-close" type="button" aria-label="Close the Location menu">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" aria-hidden="true">
+                            <path d="M3,3l10,10M13,3L3,13" />
+                        </svg>
+                    </button>
+                </div>
+                <div class="drawer-body">
+                    <section class="drawer-section" aria-labelledby="location-map-title">
+                        <h2 id="location-map-title" class="drawer-section-title">Map</h2>
+                        <!-- Click or drag to pick a place; with the keyboard, the arrow keys move the
+                             marker a degree at a time, or ten with Shift -->
+                        <div id="location-map" class="location-map" tabindex="0" role="application"
+                            aria-roledescription="map" aria-label="World map">
+                            <img src="./BlueMarble_2048x1024.avif" width="2048" height="1024"
+                                alt="Map of the world. Click or tap to choose where the sky is seen from."
+                                loading="lazy" decoding="async" draggable="false">
+                            <span id="location-marker" class="location-marker" aria-hidden="true"></span>
+                        </div>
+                    </section>
+                    <section class="drawer-section" aria-labelledby="location-coordinates-title">
+                        <h2 id="location-coordinates-title" class="drawer-section-title">Coordinates</h2>
+                        <div class="location-coordinates">
+                            <label class="location-field">
+                                <span class="location-field-label">Latitude</span>
+                                <input id="latitude-input" class="location-input" type="number" min="-90" max="90"
+                                    step="0.0001" inputmode="decimal" enterkeyhint="done" autocomplete="off"
+                                    aria-describedby="latitude-hint">
+                                <span id="latitude-hint" class="location-field-hint">+ north, − south</span>
+                            </label>
+                            <label class="location-field">
+                                <span class="location-field-label">Longitude</span>
+                                <input id="longitude-input" class="location-input" type="number" min="-180" max="180"
+                                    step="0.0001" inputmode="decimal" enterkeyhint="done" autocomplete="off"
+                                    aria-describedby="longitude-hint">
+                                <span id="longitude-hint" class="location-field-hint">+ east, − west</span>
+                            </label>
+                        </div>
+                        <button id="use-my-location" class="menu-button location-locate" type="button">Use My Location</button>
+                        <div id="location-status" class="drawer-summary location-status" role="status"></div>
+                    </section>
+                    <section class="drawer-section" aria-labelledby="location-places-title">
+                        <h2 id="location-places-title" class="drawer-section-title">Places</h2>
+                        <div class="button-flex location-places">
+                            <button class="toggle-button off location-place" type="button" aria-pressed="false"
+                                data-latitude="34.2013" data-longitude="-118.1714">
+                                <span class="group-name">JPL, Pasadena</span>
+                                <span class="group-count">34.20° N, 118.17° W</span>
+                            </button>
+                            <button class="toggle-button off location-place" type="button" aria-pressed="false"
+                                data-latitude="19.8207" data-longitude="-155.4681">
+                                <span class="group-name">Mauna Kea, Hawaiʻi</span>
+                                <span class="group-count">19.82° N, 155.47° W</span>
+                            </button>
+                            <button class="toggle-button off location-place" type="button" aria-pressed="false"
+                                data-latitude="51.4769" data-longitude="-0.0005">
+                                <span class="group-name">Greenwich, London</span>
+                                <span class="group-count">51.48° N, 0.00° W</span>
+                            </button>
+                            <button class="toggle-button off location-place" type="button" aria-pressed="false"
+                                data-latitude="-24.6272" data-longitude="-70.4045">
+                                <span class="group-name">Atacama Desert, Chile</span>
+                                <span class="group-count">24.63° S, 70.40° W</span>
+                            </button>
+                            <button class="toggle-button off location-place" type="button" aria-pressed="false"
+                                data-latitude="-33.8568" data-longitude="151.2153">
+                                <span class="group-name">Sydney, Australia</span>
+                                <span class="group-count">33.86° S, 151.22° E</span>
+                            </button>
+                            <button class="toggle-button off location-place" type="button" aria-pressed="false"
+                                data-latitude="69.6492" data-longitude="18.9553">
+                                <span class="group-name">Tromsø, Norway</span>
+                                <span class="group-count">69.65° N, 18.96° E</span>
+                            </button>
+                        </div>
+                    </section>
+                </div>
+            </div>
+        </div>
+        <div id="clock-frame" class="container-narrow clock">
+            <!--placeholder in the same format as viewer.js's updateClock (and so the same width, in
+                a monospace font), so the header doesn't shift when the real time replaces it-->
+            <div id="clock-time" class="bold">24 Sep 2025 11:34:56 Z</div>
+            <div class="time-indicator">
+                <span id="real-time-indicator" class="indicator-text on border-right-sep">Real-Time</span>
+                <span id="projected-indicator" class="indicator-text">Projected</span>
+            </div>
+            <nav id="settings-menu" class="container-narrow settings-menu hidden">
+                <div id="speed-component">
+                    <span>Simulation Speed</span>
+                    <div id="speed-control" class="container-narrow">
+                        <svg id="minus" class="button-icon off" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+                            <g id="minus-stroke" data-name="Layer_1">
+                                <g>
+                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                </g>
+                            </g>
+                        </svg>
+                        <span id="speed-indicator">1 sec /s</span>
+                        <svg id="plus" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+                            <g id="plus-stroke" data-name="Layer_1">
+                                <g>
+                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                    <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
+                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                </g>
+                            </g>
+                        </svg>
+                    </div>
+                </div>
+
+                <div id="jump-component">
+                    <span>Jump Time</span>
+                    <div id="jump-control" class="container-narrow">
+                        <svg id="hour-back" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+                            <g data-name="Layer_1">
+                                <g>
+                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                </g>
+                            </g>
+                        </svg>
+                        <span id="jump-indicator">1 hour</span>
+                        <svg id="hour-forward" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+                            <g data-name="Layer_1">
+                                <g>
+                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                    <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
+                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                </g>
+                            </g>
+                        </svg>
+                    </div>
+                </div>
+
+                <div id="set-time-component">
+                    <label for="time-input">Go To Time</label>
+                    <input id="time-input" class="time-input" type="datetime-local" step="60"
+                        aria-label="Go to a time, in your time zone">
+                </div>
+
+                <div id="real-time" class="menu-button off">Real-Time</div>
+                <div id="stars" class="menu-button">Hide Stars</div>
+                <div id="daylight" class="menu-button">Hide Daylight</div>
+                <div id="labels" class="menu-button">Hide Labels</div>
+                <div id="grid" class="menu-button">Show Grid</div>
+                <div id="show-all" class="menu-button">Show All</div>
+                <div id="hide-all" class="menu-button">Hide All</div>
+            </nav>
+            <div class="menu-toggle">
+                <svg id="arrowicon-down" class="toggle" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 12">
+                    <g id="arrowicon-down-stroke" data-name="Layer_1">
+                        <path class="icon-stroke" d="M25.31,2.5l-11.41,7.38L2.5,2.5" />
+                    </g>
+                </svg>
+            </div>
+        </div>
+    </header>
+    <main>
+        <canvas id="webgl-canvas" tabindex="0" aria-label="The sky. Drag to look around, scroll or pinch to zoom."></canvas>
+        <!-- Names on the sky: the compass points on the horizon, the planets and the Moon
+             (skyLabels.js) -->
+        <div id="sky-labels" class="sky-labels" aria-hidden="true"></div>
+        <!-- Where the view is pointing, and a button that turns it back to the horizon -->
+        <div id="view-readout" class="view-readout" aria-live="off"></div>
+    </main>
+</body>
+
+</html>
