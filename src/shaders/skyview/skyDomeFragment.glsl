@@ -63,6 +63,8 @@ void main() {
         color += SUN_RADIANCE * (disk + glare) * transmittance * sunColor * skyExposure;
     }
 
+    // the alpha is the share of the starlight already drawn that is kept; the blending leaves it
+    // out of the canvas's own alpha, which stays 1 (skyDome.js)
     gl_FragColor = vec4(color, starVisibility);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>

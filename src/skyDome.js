@@ -159,7 +159,17 @@ export class SkyDome {
             blending: THREE.CustomBlending,
             blendEquation: THREE.AddEquation,
             blendSrc: THREE.OneFactor,
-            blendDst: THREE.SrcAlphaFactor
+            blendDst: THREE.SrcAlphaFactor,
+            // That alpha is only a blend factor, and must not end up in the canvas: the alpha
+            // already there (1) is kept. three always gives the canvas an alpha channel, and the
+            // browser lays the canvas over the page with it. With the color's factors used for
+            // the alpha as well (the default), the day sky was left with an alpha near 0, and
+            // WebKit, and Chrome on a display whose color profile isn't sRGB, showed the page's
+            // background in its place. (Chrome driven by Puppeteer or Playwright is started with
+            // an sRGB profile, and adds the sky to the page's background instead, so the fault
+            // doesn't show there without --force-color-profile=display-p3-d65.)
+            blendSrcAlpha: THREE.ZeroFactor,
+            blendDstAlpha: THREE.OneFactor
         });
         this.sky = new THREE.Mesh(geometry, this.skyMaterial);
         this.sky.name = 'sky dome';
