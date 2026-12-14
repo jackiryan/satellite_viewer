@@ -1,13 +1,13 @@
 /* skySatellitePointer.js - pointing at satellites in the sky view, which does for it what
  * hoverIntentHandler.js and selectionTracker.js do for the satellites page:
  *
- *   - A mouse or pen resting on a satellite shows a tooltip with its name and where it is in the
- *     sky: "Az 231° · El 42° · 812 km · sunlit". Touches can't hover.
+ *   - A mouse or pen resting on a satellite shows a tooltip with its name, as on the satellites
+ *     page. Touches can't hover.
  *   - Tapping or clicking a satellite selects it, or deselects it if it's selected, through
  *     SatelliteGroupMap's selection, so the Satellites menu and the search bar keep up. Tapping
  *     empty sky changes nothing, as on the satellites page.
  *   - The selected satellite the label follows (SatelliteGroupMap.followed) has a label next to
- *     it, with the same line, while it is above the horizon and on screen.
+ *     it, with its name, while it is above the horizon and on screen.
  *   - A satellite picked in the search bar or in the Satellites menu (a window 'selectSatellite'
  *     event, see satelliteSearch.js and buttonGroup.js) is selected, and the view turns to it.
  *     If it is below the horizon, a short notice says when it rises instead.
@@ -30,14 +30,6 @@ const HOVER_INTERVAL = 100;
 // How long the notice that a satellite is below the horizon stays up (ms)
 const NOTICE_DURATION = 10000;
 
-// The line under a satellite's name: where it is in the sky, how far, and whether the Sun
-// lights it (only a sunlit satellite can be seen with the eye)
-export function describeLook({ azimuth, altitude, rangeKm, sunlit }) {
-    const range = Math.round(rangeKm).toLocaleString('en-US');
-    const light = sunlit ? 'sunlit' : 'in Earth’s shadow';
-    return `Az ${Math.round(azimuth) % 360}° · El ${Math.round(altitude)}° · ${range} km · ${light}`;
-}
-
 // When a satellite rises, in the browser's time zone, for the notice: "at 14:32", or with the
 // date, "Dec 12 at 03:10", if it isn't on the same day as now (the simulation time)
 export function formatRiseTime(rise, now) {
@@ -49,28 +41,22 @@ export function formatRiseTime(rise, now) {
     return `${day} at ${time}`;
 }
 
-// A tooltip with a name and a detail line under it, in the style of the satellites page's
-// (hoverIntentHandler.js) and the constellations' (constellations.js)
+// A tooltip with a name, in the style of the satellites page's (hoverIntentHandler.js)
 function createTooltip(className) {
     const element = document.createElement('div');
     element.className = `tooltip selection-label ${className}`;
     element.setAttribute('aria-hidden', 'true');
     element.style.display = 'none';
     const name = document.createElement('span');
-    const detail = document.createElement('span');
-    detail.className = 'tooltip-detail';
-    element.append(name, detail);
+    element.append(name);
     document.querySelector('main').appendChild(element);
-    return { element, name, detail };
+    return { element, name };
 }
 
-// Show the tooltip with this text next to (x, y), touching the DOM only where it changed
-function showTooltip(tooltip, name, detail, x, y) {
+// Show the tooltip with this name next to (x, y), touching the DOM only where it changed
+function showTooltip(tooltip, name, x, y) {
     if (tooltip.name.textContent !== name) {
         tooltip.name.textContent = name;
-    }
-    if (tooltip.detail.textContent !== detail) {
-        tooltip.detail.textContent = detail;
     }
     tooltip.element.style.display = 'block';
     placeTooltip(tooltip.element, x, y);
@@ -257,12 +243,13 @@ export class SkySatellitePointer {
             hideTooltip(this.tooltip);
             return;
         }
+        // it has set, or its group was hidden, since it was picked
         const look = this.groupMap.lookAngles(hovered.groupUrl, hovered.satId);
         if (look === null || look.altitude < 0) {
             hideTooltip(this.tooltip);
             return;
         }
-        showTooltip(this.tooltip, hovered.name, describeLook(look), this.pointer.x, this.pointer.y);
+        showTooltip(this.tooltip, hovered.name, this.pointer.x, this.pointer.y);
     }
 
     // Keep the label next to the followed satellite. Returns whether it is showing.
@@ -292,7 +279,7 @@ export class SkySatellitePointer {
             hideTooltip(this.label);
             return false;
         }
-        showTooltip(this.label, followed.name, describeLook(look), x, y);
+        showTooltip(this.label, followed.name, x, y);
         return true;
     }
 
