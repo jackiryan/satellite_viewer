@@ -10,6 +10,11 @@
  *     (satelliteWorker.js), so nothing is copied on the main thread. The shaders
  *     (shaders/skyview/satellitePoints*.glsl) size each point by its distance, dim the ones in the
  *     Earth's shadow and drop the ones below the horizon.
+ *
+ * The horizon, here and throughout, is the observer's (observer.js): the skyline of the land
+ * around them once that has been worked out (terrainHorizon.js), and the level horizon until
+ * then. What is drawn, what can be picked, where the pass tracks end and when a satellite is
+ * said to rise all go by the same one.
  *   - The orbit lines of the satellites page show the orbit in space, which from the ground is a
  *     confusing loop through the Earth. In their place a selected satellite gets its pass track:
  *     its path across this observer's sky, from 20 minutes before to 20 minutes after the
@@ -30,6 +35,7 @@ import { twoline2satrec, propagate } from 'satellite.js';
 import gstime from './gstime.js';
 import { SatelliteGroupMap } from './satelliteGroupMap.js';
 import { KM_TO_SCENE } from './observer.js';
+import { horizonSineAt } from './terrainHorizon.js';
 import vertexShader from './shaders/skyview/satellitePointsVertex.glsl';
 import fragmentShader from './shaders/skyview/satellitePointsFragment.glsl';
 
@@ -96,8 +102,10 @@ function earthFixedPosition(satrec, date, target) {
 }
 
 // How a point in the Earth-fixed frame is seen from the observer: its height above the
-// observer's horizon plane (scene units, the sign of its altitude), azimuth and altitude
-// (degrees) and range (km)
+// observer's level horizon plane (scene units, the sign of its altitude), azimuth and altitude
+// (degrees) and range (km); and its clearance, how far it is above the observer's horizon
+// (the terrain's skyline, where known) as the sine of its altitude less the horizon's in its
+// direction, which is negative where the shader drops it and the ground covers it
 function lookFromObserver(observer, fixed, target = {}) {
     const dx = fixed.x - observer.fixedPosition.x;
     const dy = fixed.y - observer.fixedPosition.y;
@@ -111,7 +119,9 @@ function lookFromObserver(observer, fixed, target = {}) {
     target.up = u;
     target.azimuth = ((Math.atan2(e, n) / DEG) + 360) % 360;
     target.altitude = Math.atan2(u, Math.hypot(n, e)) / DEG;
-    target.rangeKm = Math.hypot(dx, dy, dz) / KM_TO_SCENE;
+    const range = Math.hypot(dx, dy, dz);
+    target.rangeKm = range / KM_TO_SCENE;
+    target.clearance = u / range - observer.horizonSine(n, e);
     return target;
 }
 
@@ -145,11 +155,14 @@ export function isSunlit(position, sunDirection, earthRadius = EARTH_RADIUS) {
  * at date is where the satellite is drawn. position is null where SGP4 failed.
  *
  * segments are the parts of the track above the horizon, each { points: [{ time, position }] },
- * cut exactly at the horizon (the cut points are interpolated between the samples on either
- * side, in position and time). A track that dips below the horizon and comes back up is two
- * segments.
+ * cut at the horizon (the cut points are interpolated between the samples on either side, in
+ * position and time: exactly for the level horizon, and to a small fraction of a second where
+ * the straight piece between them meets the skyline of the terrain). A track that dips below
+ * the horizon and comes back up is two segments; behind a mountain narrower than a step of the
+ * track, the ground drawn over the track does the hiding.
  *
- * Only the observer's Earth-fixed position and axes are used, so it need not be updated to date.
+ * Only the observer's Earth-fixed position and axes, and their horizon, are used, so the
+ * observer need not be updated to date.
  */
 export function passTrack(satrec, date, observer, { before = TRACK_BEFORE, after = TRACK_AFTER, step = TRACK_STEP } = {}) {
     const t0 = date.getTime();
@@ -163,7 +176,7 @@ export function passTrack(satrec, date, observer, { before = TRACK_BEFORE, after
     for (let k = -first; k <= last; k++) {
         const time = t0 + k * step * 1000;
         if (earthFixedPosition(satrec, new Date(time), fixed) === null) {
-            samples.push({ time, position: null, azimuth: NaN, altitude: NaN, rangeKm: NaN, up: NaN });
+            samples.push({ time, position: null, azimuth: NaN, altitude: NaN, rangeKm: NaN, up: NaN, clearance: NaN });
             continue;
         }
         lookFromObserver(observer, fixed, look);
@@ -173,9 +186,13 @@ export function passTrack(satrec, date, observer, { before = TRACK_BEFORE, after
             azimuth: look.azimuth,
             altitude: look.altitude,
             rangeKm: look.rangeKm,
-            // height above the horizon plane, which changes linearly along a straight piece of
-            // the track, so the horizon can be cut exactly
-            up: look.up
+            // height above the level horizon plane, which changes linearly along a straight
+            // piece of the track, so the level horizon can be cut exactly
+            up: look.up,
+            // above the observer's horizon where this isn't negative
+            clearance: look.clearance,
+            // in the Earth-fixed frame, to find where a piece meets the terrain's skyline
+            fixed: fixed.clone()
         });
     }
 
@@ -189,7 +206,25 @@ export function passTrack(satrec, date, observer, { before = TRACK_BEFORE, after
     };
     // the point where the piece from a to b crosses the horizon
     const crossing = (a, b) => {
-        const f = a.up / (a.up - b.up);
+        let f;
+        if (observer.terrain === null) {
+            f = a.up / (a.up - b.up);
+        } else {
+            // The skyline isn't a plane, so narrow down where the straight piece goes behind
+            // it by halving: 16 times takes a 15 s piece to a quarter of a millisecond
+            let from = 0;
+            let to = 1;
+            for (let i = 0; i < 16; i++) {
+                const middle = (from + to) / 2;
+                fixed.lerpVectors(a.fixed, b.fixed, middle);
+                if ((lookFromObserver(observer, fixed, look).clearance >= 0) === (a.clearance >= 0)) {
+                    from = middle;
+                } else {
+                    to = middle;
+                }
+            }
+            f = (from + to) / 2;
+        }
         return {
             time: a.time + f * (b.time - a.time),
             position: new THREE.Vector3().lerpVectors(a.position, b.position, f)
@@ -204,12 +239,12 @@ export function passTrack(satrec, date, observer, { before = TRACK_BEFORE, after
             continue;
         }
         const point = { time: sample.time, position: sample.position };
-        const above = sample.up >= 0;
+        const above = sample.clearance >= 0;
         if (previous === null) {
             if (above) {
                 current = { points: [point] };
             }
-        } else if (previous.up >= 0) {
+        } else if (previous.clearance >= 0) {
             if (above) {
                 current.points.push(point);
             } else {
@@ -226,17 +261,19 @@ export function passTrack(satrec, date, observer, { before = TRACK_BEFORE, after
     return { samples, segments };
 }
 
-// The next time after date that the satellite rises above the observer's horizon, within
-// maxHours, or null if it doesn't (or SGP4 can't place it). If it is up at date, this is the
-// rise after it sets. Looks ahead in RISE_STEP steps, then narrows the rise down by bisection.
+// The next time after date that the satellite rises above the observer's horizon (over the
+// terrain's skyline, where that is known), within maxHours, or null if it doesn't (or SGP4
+// can't place it). If it is up at date, this is the rise after it sets. Looks ahead in
+// RISE_STEP steps, then narrows the rise down by bisection.
 export function nextRiseTime(satrec, date, observer, maxHours = 24) {
     const fixed = new THREE.Vector3();
     const look = {};
+    // how far above the horizon it is (negative below)
     const heightAt = (time) => {
         if (earthFixedPosition(satrec, new Date(time), fixed) === null) {
             return null;
         }
-        return lookFromObserver(observer, fixed, look).up;
+        return lookFromObserver(observer, fixed, look).clearance;
     };
 
     const start = date.getTime();
@@ -273,10 +310,13 @@ export function nextRiseTime(satrec, date, observer, maxHours = 24) {
  * width, height: the canvas's size, x, y: the point on it, radius: how far from the point a
  *     satellite can be (all in CSS pixels)
  * observerPosition, observerUp: satellites below the horizon are skipped
+ * terrain: with the terrain's skyline for a horizon, { north, east, sines }: the observer's
+ *     north and east in the scene and the horizon's sines (Observer.horizonSines); null for
+ *     the level horizon
  *
  * Returns { groupUrl, satId } or null.
  */
-export function pickNearest(groups, viewProjection, width, height, x, y, radius, observerPosition, observerUp) {
+export function pickNearest(groups, viewProjection, width, height, x, y, radius, observerPosition, observerUp, terrain = null) {
     const m = viewProjection;
     const ox = observerPosition.x, oy = observerPosition.y, oz = observerPosition.z;
     const ux = observerUp.x, uy = observerUp.y, uz = observerUp.z;
@@ -289,17 +329,26 @@ export function pickNearest(groups, viewProjection, width, height, x, y, radius,
             // the worker zeroes the matrix of a satellite with no valid position; written so
             // that a NaN position is skipped too
             if (!(px * px + py * py + pz * pz > 0)) continue;
-            // below the horizon (where the shader drops it, and the ground covers it)
-            if ((px - ox) * ux + (py - oy) * uy + (pz - oz) * uz < 0) continue;
+            // below the level horizon (where the shader drops it, and the ground covers it).
+            // Against the terrain's skyline, which takes more working out, only the few
+            // satellites that turn out to be near the point are checked, below.
+            const dx = px - ox, dy = py - oy, dz = pz - oz;
+            const up = dx * ux + dy * uy + dz * uz;
+            if (terrain === null && up < 0) continue;
 
             // project to the screen; w is the distance in front of the camera
             const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
             if (w <= 0) continue;
             const sx = ((m[0] * px + m[4] * py + m[8] * pz + m[12]) / w + 1) / 2 * width;
             const sy = (1 - (m[1] * px + m[5] * py + m[9] * pz + m[13]) / w) / 2 * height;
-            const dx = sx - x, dy = sy - y;
-            const distSq = dx * dx + dy * dy;
+            const distSq = (sx - x) * (sx - x) + (sy - y) * (sy - y);
             if (distSq <= bestDistSq) {
+                if (terrain !== null) {
+                    // behind the terrain, as the shader has it (satellitePointsVertex.glsl)
+                    const north = dx * terrain.north.x + dy * terrain.north.y + dz * terrain.north.z;
+                    const east = dx * terrain.east.x + dy * terrain.east.y + dz * terrain.east.z;
+                    if (up < horizonSineAt(terrain.sines, Math.atan2(east, north)) * Math.hypot(dx, dy, dz)) continue;
+                }
                 best = { groupUrl, satId: i };
                 bestDistSq = distSq;
             }
@@ -355,6 +404,10 @@ export class SkySatelliteMap extends SatelliteGroupMap {
         this.uniforms = {
             uObserverPosition: new THREE.Uniform(new THREE.Vector3()),
             uObserverUp: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
+            // the observer's horizon, by azimuth, which north and east give (terrainHorizon.glsl)
+            uObserverNorth: new THREE.Uniform(new THREE.Vector3(0, 0, -1)),
+            uObserverEast: new THREE.Uniform(new THREE.Vector3(1, 0, 0)),
+            uHorizon: new THREE.Uniform(observer.horizonTexture),
             uSunDirection: new THREE.Uniform(new THREE.Vector3(1, 0, 0)),
             uEarthRadius: new THREE.Uniform(EARTH_RADIUS),
             uKmPerUnit: new THREE.Uniform(1 / KM_TO_SCENE),
@@ -521,8 +574,9 @@ export class SkySatelliteMap extends SatelliteGroupMap {
         this.uniforms.uPixelRatio.value = ratio;
     }
 
-    // The observer has moved: work the pass tracks out again for the new place. (A change of
-    // the observer's latitude, longitude or height is also noticed by itself in update.)
+    // The observer has moved, or their horizon has changed (the terrain around them has been
+    // worked out): work the pass tracks out again. (A change of the observer's latitude,
+    // longitude or height is also noticed by itself in update.)
     setObserverChanged() {
         this.trackState.stale = true;
     }
@@ -534,6 +588,8 @@ export class SkySatelliteMap extends SatelliteGroupMap {
 
         this.uniforms.uObserverPosition.value.copy(this.observer.position);
         this.uniforms.uObserverUp.value.copy(this.observer.up);
+        this.uniforms.uObserverNorth.value.copy(this.observer.north);
+        this.uniforms.uObserverEast.value.copy(this.observer.east);
 
         this.updateRings();
         this.updateTracks(date);
@@ -761,8 +817,9 @@ export class SkySatelliteMap extends SatelliteGroupMap {
     }
 
     // Where the satellite is in the observer's sky as drawn now: { azimuth, altitude } in
-    // degrees, rangeKm, and whether it's sunlit. null if its group isn't shown or it has no
-    // valid position.
+    // degrees, rangeKm, whether it's sunlit, and whether it is above the observer's horizon
+    // (which, with terrain, isn't the same as an altitude above 0). null if its group isn't
+    // shown or it has no valid position.
     lookAngles(groupUrl, satId) {
         const position = this.getSatellitePosition(groupUrl, satId, this.position);
         if (position === null) {
@@ -774,7 +831,8 @@ export class SkySatelliteMap extends SatelliteGroupMap {
             azimuth,
             altitude,
             rangeKm: toSatellite.length() / KM_TO_SCENE,
-            sunlit: isSunlit(position, this.uniforms.uSunDirection.value)
+            sunlit: isSunlit(position, this.uniforms.uSunDirection.value),
+            aboveHorizon: this.observer.isAboveHorizon(toSatellite)
         };
     }
 
@@ -801,8 +859,11 @@ export class SkySatelliteMap extends SatelliteGroupMap {
                 groups.push({ groupUrl, array: group.mesh.instanceMatrix.array, count: group.mesh.count });
             }
         }
+        const observer = this.observer;
+        const terrain = observer.terrain === null ? null
+            : { north: observer.north, east: observer.east, sines: observer.horizonSines };
         const picked = pickNearest(groups, this.viewProjection.elements, rect.width, rect.height,
-            clientX - rect.left, clientY - rect.top, radiusPx, this.observer.position, this.observer.up);
+            clientX - rect.left, clientY - rect.top, radiusPx, observer.position, observer.up, terrain);
         if (picked === null) {
             return null;
         }

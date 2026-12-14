@@ -1293,6 +1293,21 @@ a, button, input, select {
     display: none;
 }
 
+/* Where the terrain for the horizon comes from, at the foot of the menu, in the same small
+   print as the hints under the coordinates */
+.location-credit {
+    margin-top: 0.75rem;
+    font-size: 0.75rem;
+    font-weight: 300;
+    line-height: 1.4;
+    color: var(--slate-600);
+}
+
+.location-credit a {
+    color: inherit;
+    text-decoration: underline;
+}
+
 /* The places, as buttons like the satellite groups' */
 .location-place {
     width: 100%;

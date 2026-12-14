@@ -6,12 +6,18 @@
 // satellites (SELECTION_RING), from a small buffer of their positions.
 //
 // A satellite is only seen from the ground when the sun lights it against a dark sky, so one in
-// the Earth's shadow is drawn much dimmer. Satellites below the horizon are dropped here rather
-// than left to the ground, which covers them anyway, so that what is drawn and what can be
-// picked (SkySatelliteMap.pick) agree.
+// the Earth's shadow is drawn much dimmer. Satellites below the horizon, which is the skyline of
+// the land around the observer where that is known (terrainHorizon.glsl), are dropped here
+// rather than left to the ground, which covers them anyway, so that what is drawn and what can
+// be picked (SkySatelliteMap.pick) agree.
+
+#include ./terrainHorizon.glsl;
 
 uniform vec3 uObserverPosition; // scene units
 uniform vec3 uObserverUp;       // the zenith, a unit vector
+uniform vec3 uObserverNorth;    // north and east along the level horizon, unit vectors
+uniform vec3 uObserverEast;
+uniform sampler2D uHorizon;     // the observer's horizon (Observer.horizonTexture)
 uniform vec3 uSunDirection;     // unit vector toward the Sun
 uniform float uEarthRadius;     // scene units
 uniform float uKmPerUnit;       // km per scene unit
@@ -58,7 +64,10 @@ void main() {
         return;
     }
     vec3 toSatellite = position - uObserverPosition;
-    if (dot(toSatellite, uObserverUp) < 0.0) {
+    // below the horizon: the sine of its altitude is less than the horizon's in its direction
+    // (zero all round for the level horizon)
+    float horizon = terrainHorizonSine(uHorizon, dot(toSatellite, uObserverNorth), dot(toSatellite, uObserverEast));
+    if (dot(toSatellite, uObserverUp) < horizon * length(toSatellite)) {
         dropVertex();
         return;
     }

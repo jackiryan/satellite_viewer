@@ -14,7 +14,14 @@
  *   north  toward the north pole along the horizon
  *   east   north x up, toward the rising stars
  * Azimuth is measured from north through east, altitude from the horizon up, as on a compass
- * and in every almanac.
+ * and in every almanac. That horizon, altitude 0, is the level one, square to the zenith.
+ *
+ * What the observer can see of the sky ends at the land around them instead, where there is
+ * any: the terrain horizon (terrainHorizon.js), which rises above level behind mountains and
+ * dips below it from a summit. The observer holds it once it has been worked out for where they
+ * stand (setTerrain), together with the height of the ground there. Until then, and wherever it
+ * can't be had, the observer stands on the bare ellipsoid and the horizon is the level one.
+ * Everything that the horizon hides asks here (isAboveHorizon, horizonSine, horizonTexture).
  *
  * The stars are in J2000 (ICRS) coordinates, laid out in the "star map" world of skyCoords.js:
  * world = (x_icrs, z_icrs, -y_icrs). The satellites are in TEME, which has drifted from J2000
@@ -26,6 +33,7 @@
 import * as THREE from 'three';
 import gstime from './gstime.js';
 import { getIcrfToTeme } from './moonephemeris.js';
+import { AZIMUTH_BINS, horizonSineAt } from './terrainHorizon.js';
 
 const DEG = Math.PI / 180;
 
@@ -105,15 +113,36 @@ export class Observer {
         this._basis = new THREE.Matrix4();
         this._south = new THREE.Vector3();
 
+        // The terrain around the observer, as terrainHorizon.js gives it, or null while the
+        // horizon is the level one (see setTerrain)
+        this.terrain = null;
+        // The horizon: the sine of its altitude for AZIMUTH_BINS directions from north through
+        // east (see horizonSineAt), all zero for the level horizon. The shaders read the same
+        // numbers from horizonTexture, a single row of floats.
+        this.horizonSines = new Float32Array(AZIMUTH_BINS);
+        this.horizonTexture = new THREE.DataTexture(this.horizonSines, AZIMUTH_BINS, 1, THREE.RedFormat, THREE.FloatType);
+        this.horizonTexture.needsUpdate = true;
+
         this.setLocation(latitude, longitude, height);
     }
 
-    setLocation(latitude, longitude, height = this.height) {
+    // Move the observer. The height (km) stays as it is unless one is given, except that the
+    // terrain worked out for one place (setTerrain) doesn't go with the observer to another:
+    // moving drops it, and the height it gave.
+    setLocation(latitude, longitude, height) {
+        const previousLatitude = this.latitude;
+        const previousLongitude = this.longitude;
         this.latitude = THREE.MathUtils.clamp(latitude, -90, 90);
         // keep the longitude within (-180, 180]
         this.longitude = ((longitude + 180) % 360 + 360) % 360 - 180;
         if (this.longitude === -180) this.longitude = 180;
-        this.height = height;
+        if (this.terrain !== null && (this.latitude !== previousLatitude || this.longitude !== previousLongitude)) {
+            this.clearHorizon();
+            this.height = 0;
+        }
+        if (height !== undefined) {
+            this.height = height;
+        }
 
         temeToScene(geodeticToEcef(this.latitude, this.longitude, this.height), this.fixedPosition)
             .multiplyScalar(KM_TO_SCENE);
@@ -129,6 +158,32 @@ export class Observer {
         temeToScene(east, this.fixedEast);
 
         this.applyRotation();
+    }
+
+    /* The terrain around the observer: terrainHorizon()'s result for the place they stand, or
+     * null to go back to the bare ellipsoid and its level horizon. Puts the observer on the
+     * ground, eyes at eye height, and makes the skyline their horizon.
+     *
+     * The terrain's heights are above sea level (the geoid) and the observer's is above the
+     * ellipsoid. The two are under about 100 m apart, far too little to show in where a
+     * satellite hundreds of km away is seen, so the one is used as the other. */
+    setTerrain(terrain) {
+        if (terrain === null) {
+            this.clearHorizon();
+            this.setLocation(this.latitude, this.longitude, 0);
+            return;
+        }
+        this.terrain = terrain;
+        this.horizonSines.set(terrain.sines);
+        this.horizonTexture.needsUpdate = true;
+        this.setLocation(this.latitude, this.longitude, (terrain.height + terrain.eyeHeight) / 1000);
+    }
+
+    // Back to the level horizon
+    clearHorizon() {
+        this.terrain = null;
+        this.horizonSines.fill(0);
+        this.horizonTexture.needsUpdate = true;
     }
 
     // Turn the observer with the Earth to this time
@@ -167,6 +222,28 @@ export class Observer {
         target.azimuth = ((Math.atan2(e, n) / DEG) + 360) % 360;
         target.altitude = Math.atan2(u, Math.hypot(n, e)) / DEG;
         return target;
+    }
+
+    // The sine of the altitude of the horizon in the direction that has these components along
+    // north and east (in the scene or the Earth-fixed frame, of any length): 0 for the level
+    // horizon. A direction d, a unit vector, is above the horizon when d . up is at least this.
+    horizonSine(north, east) {
+        return this.terrain === null ? 0 : horizonSineAt(this.horizonSines, Math.atan2(east, north));
+    }
+
+    // Whether a direction in the scene is above the horizon: clear of the terrain, where there
+    // is any. The direction need not be a unit vector.
+    isAboveHorizon(direction) {
+        const u = direction.dot(this.up);
+        if (this.terrain === null) {
+            return u >= 0;
+        }
+        return u >= this.horizonSine(direction.dot(this.north), direction.dot(this.east)) * direction.length();
+    }
+
+    // Altitude (degrees) of the horizon at an azimuth (degrees): 0 for the level horizon
+    horizonAltitude(azimuthDeg) {
+        return this.terrain === null ? 0 : Math.asin(horizonSineAt(this.horizonSines, azimuthDeg * DEG)) / DEG;
     }
 
     // Altitude (degrees) of something at a position in the scene, seen from the observer

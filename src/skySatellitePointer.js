@@ -12,6 +12,9 @@
  *     event, see satelliteSearch.js and buttonGroup.js) is selected, and the view turns to it.
  *     If it is below the horizon, a short notice says when it rises instead.
  *
+ * The horizon is the observer's (observer.js): with the terrain around them worked out, a
+ * satellite counts as up once it has cleared the skyline, not at altitude 0.
+ *
  * Unlike on the satellites page, hovering over another satellite doesn't take the label away
  * from the followed one: here they are two separate boxes, and both can show.
  */
@@ -194,14 +197,16 @@ export class SkySatellitePointer {
             this.showNotice(groupUrl, satId, `${name} has no known position`);
             return;
         }
-        if (look.altitude >= 0) {
+        if (look.aboveHorizon) {
             this.controls.lookAt(this.observer.directionAt(look.azimuth, look.altitude, this.direction));
             return;
         }
         const now = this.clock.now();
         const rise = this.groupMap.nextRise(groupUrl, satId, now);
         const when = rise === null ? 'does not rise in the next 24 hours' : `rises ${formatRiseTime(rise, now)}`;
-        this.showNotice(groupUrl, satId, `${name} is below the horizon · ${when}`);
+        // above the level horizon, but behind the land around the observer
+        const where = look.altitude >= 0 ? 'is behind the terrain' : 'is below the horizon';
+        this.showNotice(groupUrl, satId, `${name} ${where} · ${when}`);
     }
 
     showNotice(groupUrl, satId, text) {
@@ -245,7 +250,7 @@ export class SkySatellitePointer {
         }
         // it has set, or its group was hidden, since it was picked
         const look = this.groupMap.lookAngles(hovered.groupUrl, hovered.satId);
-        if (look === null || look.altitude < 0) {
+        if (look === null || !look.aboveHorizon) {
             hideTooltip(this.tooltip);
             return;
         }
@@ -256,7 +261,7 @@ export class SkySatellitePointer {
     updateLabel() {
         const followed = this.groupMap.followed;
         const look = followed === null ? null : this.groupMap.lookAngles(followed.groupUrl, followed.satId);
-        if (look === null || look.altitude < 0) {
+        if (look === null || !look.aboveHorizon) {
             hideTooltip(this.label);
             return false;
         }

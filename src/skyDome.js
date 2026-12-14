@@ -8,7 +8,8 @@
  * separate quad added on top: three blends after converting to sRGB, so light added by a second
  * draw over a bright sky comes out far too strong, and the edge of the quad shows. The ground
  * (shaders/skyview/groundFragment.glsl) is drawn last, over everything, so whatever is below the
- * horizon is hidden behind it.
+ * horizon is hidden behind it. Its edge is the observer's horizon (observer.js): the skyline of
+ * the land around them where that is known, and the level horizon otherwise.
  *
  * Exposure. The sky at noon is about a million times brighter than a dark night sky, and the eye
  * adapts to both; a screen can't show that range. So the sky adapts, as a camera's auto exposure
@@ -182,7 +183,13 @@ export class SkyDome {
             uniforms: {
                 ...this.uniforms,
                 groundAlbedo: new THREE.Uniform(new THREE.Vector3(...this.parameters.groundAlbedo)),
-                hazeAngle: new THREE.Uniform(this.parameters.hazeAngle)
+                hazeAngle: new THREE.Uniform(this.parameters.hazeAngle),
+                // The ground's edge is the observer's horizon: the skyline of the land around
+                // them, or the level horizon (Observer.horizonTexture, set in update). North
+                // and east give a direction its azimuth, to look the horizon up by.
+                observerNorth: new THREE.Uniform(new THREE.Vector3(0, 0, -1)),
+                observerEast: new THREE.Uniform(new THREE.Vector3(1, 0, 0)),
+                horizonProfile: new THREE.Uniform(null)
             },
             vertexShader: skyDomeVertexShader,
             fragmentShader: groundFragmentShader,
@@ -228,6 +235,9 @@ export class SkyDome {
         this.sky.position.copy(camera.position);
         this.ground.position.copy(camera.position);
         this.uniforms.observerUp.value.copy(observer.up);
+        this.groundMaterial.uniforms.observerNorth.value.copy(observer.north);
+        this.groundMaterial.uniforms.observerEast.value.copy(observer.east);
+        this.groundMaterial.uniforms.horizonProfile.value = observer.horizonTexture;
         this.uniforms.sunDirection.value.copy(sunDirection);
         this.uniforms.skyExposure.value = skyExposure(this.daylight ? sunAltitude : -90) / rendererExposure;
         this.skyMaterial.uniforms.starVisibility.value = starVisibility(sunAltitude);

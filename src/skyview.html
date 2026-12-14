@@ -260,6 +260,10 @@
                         </div>
                         <button id="use-my-location" class="menu-button location-locate" type="button">Use My Location</button>
                         <div id="location-status" class="drawer-summary location-status" role="status"></div>
+                        <!-- The height of the ground there and how high its skyline stands, once
+                             the terrain has been worked out (skyview.js); empty while the horizon
+                             is the level one -->
+                        <div id="location-terrain" class="drawer-summary location-status" role="status"></div>
                     </section>
                     <section class="drawer-section" aria-labelledby="location-places-title">
                         <h2 id="location-places-title" class="drawer-section-title">Places</h2>
@@ -296,6 +300,15 @@
                             </button>
                         </div>
                     </section>
+                    <!-- Credit for the heights of the land that the horizon's skyline is worked
+                         out from (terrainTile.js), as the data's providers ask -->
+                    <div class="drawer-summary location-credit">
+                        Terrain horizon from
+                        <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain Tiles</a>
+                        by Mapzen, hosted by AWS: 3DEP, SRTM and GMTED2010 data courtesy of the U.S. Geological
+                        Survey, ETOPO1 courtesy of NOAA, and
+                        <a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noopener">other sources</a>.
+                    </div>
                 </div>
             </div>
         </div>

@@ -21,6 +21,11 @@
  * then, in three's transparent pass, which comes after all of the above:
  *    2-3  satellites and their pass tracks, 50 the alt-az grid
  *  100    the ground, last, over everything below the horizon (skyDome.js)
+ *
+ * The horizon is the skyline of the land around the observer, worked out from elevation tiles
+ * in a worker a moment after the observer is put somewhere (terrainHorizonLoader.js,
+ * applyTerrain below), so the Sun and the satellites set behind the mountains. Until it comes,
+ * or if it can't be had, the horizon is level.
  */
 import * as THREE from 'three';
 import Stats from 'three/addons/libs/stats.module.js';
@@ -40,6 +45,8 @@ import { PlanetMarkers } from './planetMarkers.js';
 import { SkySatelliteMap } from './skySatellites.js';
 import { SkySatellitePointer } from './skySatellitePointer.js';
 import { LocationPicker, initialLocation } from './locationPicker.js';
+import { TerrainHorizonLoader } from './terrainHorizonLoader.js';
+import { horizonExtremes } from './terrainHorizon.js';
 // The star sphere's own vertex shader looks up the stars in model space, so the sphere can be
 // turned to the observer's sky (the satellites page's shader looks them up in world space)
 import starsVertexShader from './shaders/skybox/skyVertex.glsl';
@@ -47,6 +54,7 @@ import starsVertexShader from './shaders/skybox/skyVertex.glsl';
 let camera, controls, scene, renderer, stats;
 let skybox, skyDome, moon, moonOccluder, sun, planets, labels;
 let groupMap, satellitePointer, locationPicker;
+let terrainLoader;
 
 const now = new Date();
 // The simulation time, shared with the satellite workers (see viewer.js)
@@ -58,6 +66,7 @@ const observer = new Observer(location0.latitude, location0.longitude);
 const mainElement = document.querySelector('main');
 const clockElement = document.getElementById('clock-time');
 const readoutElement = document.getElementById('view-readout');
+const terrainElement = document.getElementById('location-terrain');
 let previousClockValue = '';
 let previousReadout = '';
 
@@ -155,11 +164,19 @@ function init() {
     labels.onResize();
     planets = new PlanetMarkers({ scene, labels });
 
+    // The land around the observer, for their horizon: asked for now, and each time they move
+    terrainLoader = new TerrainHorizonLoader(applyTerrain);
+    terrainLoader.request(observer.latitude, observer.longitude, true);
+
     locationPicker = new LocationPicker({
         latitude: observer.latitude,
         longitude: observer.longitude,
         onChange: (latitude, longitude) => {
+            // moving leaves the old place's terrain behind: the horizon is level again until
+            // the new place's has been worked out, or at once if it has been before
             observer.setLocation(latitude, longitude);
+            if (terrainElement) terrainElement.textContent = '';
+            applyTerrain(terrainLoader.request(observer.latitude, observer.longitude));
             groupMap?.setObserverChanged();
             updateReadout();
         },
@@ -168,6 +185,32 @@ function init() {
     });
 
     initSatellites();
+}
+
+// Stand the observer on the land around them, with its skyline for a horizon: terrain is what
+// terrainHorizon.js worked out for a place, or null for none (yet). One that comes for a place
+// the observer has since left is dropped.
+function applyTerrain(terrain) {
+    if (terrain === null || terrain.latitude !== observer.latitude || terrain.longitude !== observer.longitude) {
+        return;
+    }
+    observer.setTerrain(terrain);
+    groupMap?.setObserverChanged();
+    if (terrainElement) terrainElement.textContent = describeTerrain(terrain);
+}
+
+// What the Location menu says about the terrain: "Ground at 337 m · skyline up to 14° (N)"
+function describeTerrain(terrain) {
+    const { min, max } = horizonExtremes(terrain.sines);
+    const ground = `Ground at ${Math.round(terrain.height).toLocaleString('en-US')} m`;
+    if (max.altitude >= 0.5) {
+        return `${ground} · skyline up to ${Math.round(max.altitude)}° (${compassPoint(max.azimuth)})`;
+    }
+    // from a height with nothing higher around, the horizon is below level all round
+    if (min.altitude <= -0.5) {
+        return `${ground} · horizon dips ${(-min.altitude).toFixed(1)}°`;
+    }
+    return `${ground} · level horizon`;
 }
 
 async function initSatellites() {

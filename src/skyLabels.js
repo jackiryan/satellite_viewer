@@ -35,7 +35,8 @@ const COMPASS_ALTITUDE = 0;
 // Body labels sit this far (CSS pixels) to the right of and below the body, clear of its glow
 const LABEL_OFFSET_X = 9;
 const LABEL_OFFSET_Y = 5;
-// ...and are hidden once the body is this far below the horizon (degrees), behind the ground
+// ...and are hidden once the body is this far below the observer's horizon (degrees, near
+// enough: it is added as a sine), behind the ground
 const MIN_LABEL_ALTITUDE = -0.5;
 const SIN_MIN_LABEL_ALTITUDE = Math.sin(MIN_LABEL_ALTITUDE * DEG);
 // How far (CSS pixels) past the edge of the layer a label's anchor may be and still show: its
@@ -271,7 +272,10 @@ export class SkyLabels {
         }
         const up = observer.up;
         for (const label of this.labels.values()) {
-            if (!label.hasDirection || label.direction.dot(up) < SIN_MIN_LABEL_ALTITUDE) {
+            // the horizon in the body's direction: the terrain's skyline, where known, else level
+            const horizon = label.hasDirection
+                ? observer.horizonSine(label.direction.dot(observer.north), label.direction.dot(observer.east)) : 0;
+            if (!label.hasDirection || label.direction.dot(up) < horizon + SIN_MIN_LABEL_ALTITUDE) {
                 this.show(label, false);
                 continue;
             }
