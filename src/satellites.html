@@ -131,6 +131,31 @@
                 </svg>
             </a>
         </div>
+        <!-- The "Globe | Sky" switch (viewSwitch.js), which is the same on the sky view page: this
+             page is the globe, and "Sky" opens the sky view, from the place marked on the globe if
+             there is one (groundMarker.js). In the header on wide screens, and floating over the
+             bottom of the scene on narrower ones. -->
+        <nav id="view-switch" class="view-switch" aria-label="View">
+            <a class="view-switch-option" href="./satellites.html" aria-label="Globe view" aria-current="page"
+                title="Globe view: the Earth from space">
+                <svg class="view-switch-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9.25" />
+                    <ellipse cx="12" cy="12" rx="4" ry="9.25" />
+                    <path d="M2.75,12h18.5" />
+                </svg>
+                <span class="view-switch-label">Globe</span>
+            </a>
+            <a id="view-switch-link" class="view-switch-option" href="./skyview.html" aria-label="Sky view"
+                title="Sky view: the sky from the ground">
+                <svg class="view-switch-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M2.75,20.25q9.25-4.5,18.5,0" />
+                    <path class="star" d="M9,3.5l1.2,3.3l3.3,1.2l-3.3,1.2l-1.2,3.3l-1.2-3.3l-3.3-1.2l3.3-1.2Z" />
+                    <circle class="star" cx="17.25" cy="6" r="1.1" />
+                    <circle class="star" cx="16.5" cy="12.75" r="0.9" />
+                </svg>
+                <span class="view-switch-label">Sky</span>
+            </a>
+        </nav>
         <!-- Satellite search (satelliteSearch.js): in the header on wider screens, and floating at
              the bottom of the screen on phones. satelliteSearch.js enables it once the groups
              have loaded. -->

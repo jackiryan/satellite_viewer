@@ -118,6 +118,15 @@ export class HoverIntentHandler {
         }
     }
 
+    // The satellite at a point of the window (clientX, clientY), as pick() finds it, for a click
+    // that something else is handling (groundMarker.js, which leaves clicks on satellites alone)
+    pickAt(clientX, clientY) {
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        this.mouse.x = ((clientX - rect.left) / (rect.right - rect.left)) * 2 - 1;
+        this.mouse.y = -((clientY - rect.top) / (rect.bottom - rect.top)) * 2 + 1;
+        return this.pick();
+    }
+
     /* Find the satellite under the mouse: the one whose center is nearest the cursor on
      * screen, within settings.pickRadius pixels or within its drawn head, whichever is larger.
      * Satellites behind the Earth or the camera are skipped.

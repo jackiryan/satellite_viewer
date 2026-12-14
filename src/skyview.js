@@ -47,6 +47,8 @@ import { SkySatellitePointer } from './skySatellitePointer.js';
 import { LocationPicker, initialLocation } from './locationPicker.js';
 import { TerrainHorizonLoader } from './terrainHorizonLoader.js';
 import { horizonExtremes } from './terrainHorizon.js';
+import { readViewParams } from './viewLink.js';
+import { ViewSwitch } from './viewSwitch.js';
 // The star sphere's own vertex shader looks up the stars in model space, so the sphere can be
 // turned to the observer's sky (the satellites page's shader looks them up in world space)
 import starsVertexShader from './shaders/skybox/skyVertex.glsl';
@@ -56,9 +58,16 @@ let skybox, skyDome, moon, moonOccluder, sun, planets, labels;
 let groupMap, satellitePointer, locationPicker;
 let terrainLoader;
 
-const now = new Date();
+// What the globe handed over in the address, if the page was opened from there: its time and
+// speed, if it wasn't showing the real time (viewLink.js). The place is read by initialLocation.
+const viewParams = readViewParams();
+
+const now = viewParams.time ?? new Date();
 // The simulation time, shared with the satellite workers (see viewer.js)
 const clock = new SimClock(now);
+if (viewParams.speed !== null) {
+    clock.setSpeed(viewParams.speed);
+}
 
 const location0 = initialLocation();
 const observer = new Observer(location0.latitude, location0.longitude);
@@ -86,6 +95,15 @@ let lastFrameTime = performance.now();
 let drawingPixelRatio = 1;
 
 init();
+// The "Globe | Sky" switch in the header (viewSwitch.js), whose "Globe" half opens the globe
+// over the place the sky is seen from, at this page's time
+new ViewSwitch({
+    otherPage: 'satellites.html',
+    clock,
+    getLocation: () => ({ latitude: observer.latitude, longitude: observer.longitude }),
+    // coming from the globe, the sky fades in once the stars are there
+    isReady: () => skybox !== undefined
+});
 requestAnimationFrame(animate);
 
 
@@ -417,6 +435,13 @@ function initSettingsMenu() {
             setButtonState(button, false);
         }
     });
+
+    // Opened from the globe at its time (viewLink.js): show the speed that was handed over,
+    // and that the time isn't the real one
+    if (viewParams.time !== null || viewParams.speed !== null) {
+        updateSpeed(Array.from(speedStates.keys()).indexOf(clock.speed));
+        setRealTime(false);
+    }
 }
 
 // <input type="datetime-local"> values are local wall-clock times like "2026-12-11T19:30"

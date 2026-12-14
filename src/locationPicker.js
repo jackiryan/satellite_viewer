@@ -11,9 +11,10 @@
  * in the page's address (?lat=&lon=, so the view can be shared) and tells the page.
  */
 import { formatLocation } from './observer.js';
-
-// Where the place picked last is remembered between visits
-const STORAGE_KEY = 'skyview-location';
+// Where the place picked last is remembered between visits, and the saving of it. They are in
+// viewLink.js because the globe page saves a place too (one marked there to see the sky from),
+// and shouldn't have to load this menu to do it.
+import { LOCATION_STORAGE_KEY as STORAGE_KEY, saveLocation } from './viewLink.js';
 
 // Where to start when there is nothing better to go on: JPL, in Pasadena
 const DEFAULT_LOCATION = { latitude: 34.2013, longitude: -118.1714 };
@@ -123,15 +124,6 @@ export function initialLocation() {
     }
 
     return { ...DEFAULT_LOCATION };
-}
-
-// Remember the place for the next visit, if the browser lets us
-function saveLocation(latitude, longitude) {
-    try {
-        window.localStorage.setItem(STORAGE_KEY, JSON.stringify({ latitude, longitude }));
-    } catch {
-        // storage is blocked or full; the place just won't be remembered
-    }
 }
 
 // Put the place in the page's address, keeping anything else that is there, without adding a

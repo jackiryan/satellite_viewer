@@ -1542,3 +1542,282 @@ a, button, input, select {
     pointer-events: none;
     user-select: none;
 }
+
+/**
+ * Going between the globe and the sky view (viewSwitch.js, groundMarker.js)
+ *
+ * Both pages have the same "Globe | Sky" switch (.view-switch), in the same place, with the
+ * page's own half lit. Like the search bar, it floats over the bottom of the scene where the
+ * header has no room for it (the sky view's header is full on phones, and tight up to the
+ * width of a small laptop), and sits in the header, beside the logo, on wide screens.
+ * On the globe, a click on the Earth drops a pin (.ground-marker) with a card beside it
+ * (.ground-card), whose button goes to the sky view from there. .view-cover fades the scene
+ * out and in on the way across.
+ */
+.view-switch {
+    position: fixed;
+    left: 0.75rem;
+    /* just above the search bar, which floats at the bottom of the screen on phones */
+    bottom: calc(0.75rem + 2.5rem + var(--spacing-narrow));
+    /* as the search bar: over the tooltips, under the menus' backdrops and (coming before it
+       in the page) under the search suggestions, which open upward over it */
+    z-index: 2;
+    display: flex;
+    gap: 0.125rem;
+    height: 2.25rem;
+    box-sizing: border-box;
+    padding: 0.1875rem;
+    background-color: var(--slate-950);
+    border: var(--border-width) solid var(--slate-850);
+    border-radius: 0.5rem;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.5);
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.view-switch-option {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    min-width: 2rem;
+    box-sizing: border-box;
+    padding: 0 0.625rem;
+    border-radius: 0.3125rem;
+    color: var(--slate-50);
+    font-size: 0.9375rem;
+    font-weight: 700;
+    text-decoration: none;
+    white-space: nowrap;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.1s ease-out;
+}
+
+/* The view this page is, lit like a satellite group that is shown */
+.view-switch-option[aria-current="page"] {
+    background-color: var(--slate-50);
+    color: var(--slate-950);
+    cursor: default;
+}
+
+.view-switch-option:focus-visible,
+.ground-card button:focus-visible {
+    outline: var(--border-width) solid var(--blue-250);
+    outline-offset: var(--border-thin);
+}
+
+@media (hover: hover) {
+    .view-switch-option:not([aria-current="page"]):hover {
+        background-color: var(--slate-700);
+    }
+}
+
+/* On phones the switch is just the two words, which leaves room beside it for the sky view's
+   readout */
+.view-switch-icon {
+    display: none;
+    flex-shrink: 0;
+    width: 1.125rem;
+    height: 1.125rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.view-switch-icon .star {
+    fill: currentColor;
+    stroke: none;
+}
+
+/* Covers the scene, under the header, in the page's own color: fading it in fades the scene
+   out (viewSwitch.js sets how long it takes) */
+.view-cover {
+    position: fixed;
+    inset: var(--header-height) 0 0 0;
+    /* over the scene and its labels and tooltips; under the search bar and the switch */
+    z-index: 1;
+    background-color: var(--slate-950);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.4s ease-in-out;
+}
+
+.view-cover.on {
+    opacity: 1;
+}
+
+/* The pin on the globe. The element is a point, moved by groundMarker.js to the place marked;
+   the pin stands on it, tip down. The same shape as the "Location" button's icon on the sky
+   view page, filled in so it shows over land, sea and cloud alike. */
+.ground-marker {
+    position: fixed;
+    top: 0;
+    left: 0;
+    /* with the canvas: over it (coming after it in the page), but under the settings menu */
+    z-index: -1;
+    width: 0;
+    height: 0;
+    pointer-events: none;
+    will-change: transform;
+}
+
+.ground-marker[hidden],
+.ground-card[hidden] {
+    display: none;
+}
+
+.ground-marker svg {
+    position: absolute;
+    bottom: 0;
+    left: -0.6875rem;
+    width: 1.375rem;
+    height: auto;
+    overflow: visible;
+    filter: drop-shadow(0 0.0625rem 0.125rem rgba(14, 17, 24, 0.7));
+}
+
+.ground-marker .pin {
+    fill: var(--blue-250);
+    stroke: var(--slate-950);
+    stroke-width: 1.25px;
+    stroke-linejoin: round;
+}
+
+.ground-marker .pin-dot {
+    fill: var(--slate-950);
+}
+
+/* The card beside the pin: the place, an x that takes the pin away, and the button that goes
+   to the sky view. Dark like the menus rather than light like the tooltips, as it has buttons
+   in it. groundMarker.js moves it and says which of its corners points at the pin, which is
+   square like a tooltip's. */
+.ground-card {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: -1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.375rem;
+    max-width: calc(100% - 1rem);
+    box-sizing: border-box;
+    padding: 0.375rem;
+    background-color: rgba(14, 17, 24, 0.92);
+    border: var(--border-thin) solid var(--slate-700);
+    border-radius: 0.5rem;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.5);
+    will-change: transform;
+}
+
+.ground-card[data-corner="top-left"] {
+    border-top-left-radius: 0;
+}
+
+.ground-card[data-corner="top-right"] {
+    border-top-right-radius: 0;
+}
+
+.ground-card[data-corner="bottom-left"] {
+    border-bottom-left-radius: 0;
+}
+
+.ground-card[data-corner="bottom-right"] {
+    border-bottom-right-radius: 0;
+}
+
+.ground-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--spacing-narrow);
+}
+
+.ground-card-place {
+    padding-left: 0.375rem;
+    font-size: 0.9375rem;
+    font-weight: 700;
+    white-space: nowrap;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+.search-clear.ground-card-close {
+    width: 1.75rem;
+    height: 1.75rem;
+}
+
+/* "View the sky from here" */
+.menu-button.ground-card-view {
+    width: 100%;
+    height: 2.25rem;
+    padding: 0 0.75rem;
+    font: inherit;
+    font-weight: 700;
+    white-space: nowrap;
+    -webkit-tap-highlight-color: transparent;
+}
+
+/* On phones the sky view's readout ("Facing S · 30° up") moves from the middle to the right, to
+   share the row above the search bar with the switch */
+@media only screen and (max-width: 767px) {
+    .view-readout {
+        left: auto;
+        right: 0.75rem;
+        /* in line with the middle of the switch, which is a little taller */
+        bottom: calc(0.75rem + 2.5rem + var(--spacing-narrow) + 0.25rem);
+        transform: none;
+        max-width: calc(100% - 1.5rem - 7.5rem);
+    }
+}
+
+/* On the smallest phones there isn't room for the words beside the readout: just the icons */
+@media only screen and (max-width: 359px) {
+    .view-switch-option {
+        padding: 0 0.4375rem;
+    }
+
+    .view-switch-icon {
+        display: block;
+    }
+
+    .view-switch-label {
+        display: none;
+    }
+}
+
+/* With the search bar in the header, the switch drops to the bottom corner, and has room for
+   the icons as well as the words */
+@media only screen and (min-width: 768px) {
+    .view-switch {
+        bottom: 0.75rem;
+    }
+
+    .view-switch-icon {
+        display: block;
+    }
+}
+
+/* On wide screens the switch is in the header, between the logo and the search bar, styled
+   like the "Satellites" button. (Below this width it would squeeze the sky view's search bar
+   to less than it has beside the "Location" button's label.) */
+@media only screen and (min-width: 1140px) {
+    .view-switch {
+        position: static;
+        flex-shrink: 0;
+        align-self: center;
+        height: 2.125rem;
+        margin-left: var(--spacing-narrow);
+        background-color: var(--slate-850);
+        border: none;
+        box-shadow: none;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .view-switch-option {
+        transition: none;
+    }
+}

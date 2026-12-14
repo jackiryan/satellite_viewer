@@ -15,12 +15,20 @@ import Stats from 'three/addons/libs/stats.module.js';
 import { SimClock } from './simClock.js';
 import { HoverIntentHandler } from './hoverIntentHandler.js';
 import { markFrame } from './perfMarks.js';
+import { readViewParams, writeAddress, saveLocation } from './viewLink.js';
+import { ViewSwitch } from './viewSwitch.js';
+import { GroundMarker } from './groundMarker.js';
 
 let camera, controls, scene, renderer, stats;
 let earth, moon, sun, skybox, groupMap, selectionTracker;
+let hoverHandler, groundMarker, viewSwitch;
+
+// What the sky view handed over in the address, if the page was opened from there: the place
+// the sky was seen from, and its time and speed if it wasn't showing the real time (viewLink.js)
+const viewParams = readViewParams();
 
 // Determine the initial rotation of the Earth based on the current sidereal time
-const now = new Date(); // Get current time
+const now = viewParams.time ?? new Date(); // Get current time, unless another was handed over
 // Vernal Equinox 2024, the terminator will be along prime meridian
 // Uncomment this line if using the debug plane to check solar vs sidereal time drift
 // const now = new Date(Date.UTC(2024,2,24,3,6,0,0));
@@ -28,6 +36,9 @@ const now = new Date(); // Get current time
 // The simulation time, shared with the satellite workers. It is computed from the wall clock,
 // so it stays correct while the tab is hidden or the frame rate drops.
 const clock = new SimClock(now);
+if (viewParams.speed !== null) {
+    clock.setSpeed(viewParams.speed);
+}
 
 const mainElement = document.querySelector('main');
 let previousClockValue = '';
@@ -113,7 +124,61 @@ function init() {
     sun = new Sun(now);
     scene.add(sun);
 
+    initViewSwitch();
+
     initSatellites();
+}
+
+/* The way to the sky view and back (viewSwitch.js, groundMarker.js): a click on the Earth marks
+ * a place, and the marker's card, or the "Sky" half of the switch, opens the sky view from it.
+ * Coming back from the sky view, the globe opens over the place the sky was seen from, marked. */
+function initViewSwitch() {
+    groundMarker = new GroundMarker({
+        renderer,
+        camera,
+        controls,
+        earth,
+        // the satellites load later, and until then there are none to click on
+        isSatelliteAt: (x, y) => hoverHandler !== undefined && hoverHandler.pickAt(x, y) !== null,
+        // the marked place goes in the address, so the page can be reloaded or shared with it
+        onChange: (place) => writeAddress({
+            latitude: place?.latitude ?? null,
+            longitude: place?.longitude ?? null
+        }),
+        onView: viewSkyFrom
+    });
+
+    viewSwitch = new ViewSwitch({
+        otherPage: 'skyview.html',
+        clock,
+        getLocation: () => groundMarker.location,
+        // with a place marked, the switch does what the marker's card does; without one, the
+        // sky view opens where it was last
+        onActivate: () => {
+            if (groundMarker.location !== null) {
+                viewSkyFrom(groundMarker.location);
+            } else {
+                viewSwitch.go(null);
+            }
+        },
+        isReady: () => earth.ready,
+        // rising from the ground, as the scene fades in
+        onReveal: () => groundMarker.rise(),
+        onRestore: () => groundMarker.restore(clock.now())
+    });
+
+    if (viewParams.latitude !== null) {
+        groundMarker.place(viewParams.latitude, viewParams.longitude);
+        groundMarker.arrive(now, { rising: viewSwitch.arriving });
+    }
+}
+
+// Go to the sky view as seen from a place on the globe: the camera comes down to the marker
+// while the scene fades out
+function viewSkyFrom(place) {
+    // the sky view remembers the place as if it had been picked there
+    saveLocation(place.latitude, place.longitude);
+    viewSwitch.go(place, { after: groundMarker.descend() });
 }
 
 async function initSatellites() {
@@ -139,7 +204,7 @@ async function initSatellites() {
         // the mouse hover behavior doesn't work well on mobile, but is ok on tablets,
         // at least when a touchpad peripheral is used, so I will leave this behavior in
         // unconditionally
-        const hoverHandler = new HoverIntentHandler(renderer, scene, camera, groupMap);
+        hoverHandler = new HoverIntentHandler(renderer, scene, camera, groupMap);
 
         selectionTracker = new SelectionTracker(renderer, scene, camera, controls, groupMap);
         window.addEventListener('selectSatellite', onSatelliteSelected, false);
@@ -325,6 +390,12 @@ function initSettingsMenu() {
         }
     });
 
+    // Opened from the sky view at its time (viewLink.js): show the speed that was handed over,
+    // and that the time isn't the real one
+    if (viewParams.time !== null || viewParams.speed !== null) {
+        updateSpeed(Array.from(speedStates.keys()).indexOf(clock.speed));
+        setRealTime(false);
+    }
 }
 
 function initSunPointingHelper() {
@@ -444,6 +515,9 @@ function animate() {
     }
 
     controls.update();
+    // after the controls, like the label below: the marker follows the ground, and moves the
+    // camera itself on the way to and from the sky view
+    groundMarker.update(deltaNow);
     // after the controls, so the label follows the camera without lagging a frame behind
     if (selectionTracker !== undefined) {
         selectionTracker.update();
