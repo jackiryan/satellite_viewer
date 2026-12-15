@@ -71,48 +71,60 @@ function nearestRange(sinAltitude) {
  *   fov        the vertical field of view (degrees)
  *   aspect     the view's width over its height
  *   height     the view's height in CSS pixels
- * The view is level (the sky view's camera doesn't roll), so a point's altitude depends only
- * on how far up the screen it is.
+ *   roll       how far the view is turned about its middle from level (degrees): none, except
+ *              near the zenith and for a moment after the sky is dragged over it
+ *              (skyViewControls.js)
+ * In a level view a point's altitude depends only on how far up the screen it is; in a rolled
+ * one, on how far it is along the direction on the screen that points up in the sky.
  */
-export function fastestOnScreen(altitude, fov, aspect, height) {
+export function fastestOnScreen(altitude, fov, aspect, height, roll = 0) {
     const tanY = Math.tan(fov * DEG / 2);
     const tanX = tanY * aspect;
     const pixelsPerRadian = height / (2 * tanY);
     const sinCenter = Math.sin(altitude * DEG);
     const cosCenter = Math.cos(altitude * DEG);
+    const sinRoll = Math.sin(roll * DEG);
+    const cosRoll = Math.cos(roll * DEG);
 
     let fastest = 0;
     for (let j = -GRID; j <= GRID; j++) {
         for (let i = -GRID; i <= GRID; i++) {
-            fastest = Math.max(fastest, speedAt(i / GRID * tanX, j / GRID * tanY, sinCenter, cosCenter));
+            const x = i / GRID * tanX;
+            const y = j / GRID * tanY;
+            fastest = Math.max(fastest, speedAt(x * x + y * y, x * sinRoll + y * cosRoll, sinCenter, cosCenter));
         }
     }
-    // and at the zenith, where the satellites are closest, if it is in view
-    if (sinCenter > 0 && cosCenter <= tanY * sinCenter) {
-        fastest = Math.max(fastest, speedAt(0, cosCenter / sinCenter, sinCenter, cosCenter));
+    // and at the zenith, where the satellites are closest, if it is in view: it is
+    // cos / sin of the view's altitude up the sky from the middle
+    if (sinCenter > 0 && Math.abs(cosCenter * sinRoll) <= tanX * sinCenter
+        && Math.abs(cosCenter * cosRoll) <= tanY * sinCenter) {
+        const rise = cosCenter / sinCenter;
+        fastest = Math.max(fastest, speedAt(rise * rise, rise, sinCenter, cosCenter));
     }
     return fastest * pixelsPerRadian;
 }
 
-// The fastest a satellite can go at the point (x, y) of a view (in units of the distance to
-// the screen, from its middle), in radians a second as they are at the middle of the view: the
-// nearest a satellite there can be, and how far the projection stretches the view there
-function speedAt(x, y, sinCenter, cosCenter) {
-    const stretch = 1 + x * x + y * y;
-    const sinAltitude = (sinCenter + y * cosCenter) / Math.sqrt(stretch);
+// The fastest a satellite can go at a point of a view, in radians a second as they are at the
+// middle of the view: the nearest a satellite there can be, and how far the projection
+// stretches the view there. The point is `rise` up the sky from the middle of the view, and
+// the square of its distance from the middle is `distance2` (both in units of the distance to
+// the screen).
+function speedAt(distance2, rise, sinCenter, cosCenter) {
+    const stretch = 1 + distance2;
+    const sinAltitude = (sinCenter + rise * cosCenter) / Math.sqrt(stretch);
     return FASTEST / nearestRange(sinAltitude) * stretch;
 }
 
 // Updates a second for a view (as fastestOnScreen takes it) with the clock running at `speed`
 // seconds of simulation a second. The page asks every frame, and in most frames neither has
 // changed, so the last answer is kept.
-const last = { speed: NaN, altitude: NaN, fov: NaN, aspect: NaN, height: NaN, rate: DEFAULT_RATE };
-export function satelliteUpdateRate(speed, altitude, fov, aspect, height) {
+const last = { speed: NaN, altitude: NaN, fov: NaN, aspect: NaN, height: NaN, roll: NaN, rate: DEFAULT_RATE };
+export function satelliteUpdateRate(speed, altitude, fov, aspect, height, roll = 0) {
     if (speed === last.speed && altitude === last.altitude && fov === last.fov && aspect === last.aspect
-        && height === last.height) {
+        && height === last.height && roll === last.roll) {
         return last.rate;
     }
-    const needed = fastestOnScreen(altitude, fov, aspect, height) * Math.abs(speed) / STEP_PIXELS;
+    const needed = fastestOnScreen(altitude, fov, aspect, height, roll) * Math.abs(speed) / STEP_PIXELS;
     // (written so that a view that can't be worked out, as before the page has a size, gets
     // the full rate)
     const rate = needed < DEFAULT_RATE
@@ -123,6 +135,7 @@ export function satelliteUpdateRate(speed, altitude, fov, aspect, height) {
     last.fov = fov;
     last.aspect = aspect;
     last.height = height;
+    last.roll = roll;
     last.rate = rate;
     return rate;
 }

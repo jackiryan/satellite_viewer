@@ -475,7 +475,7 @@ function animate() {
         // height in CSS pixels is taken from the drawing buffer's, which doesn't make the
         // browser lay the page out again in the middle of a frame as clientHeight would.
         groupMap.setUpdateRate(satelliteUpdateRate(clock.speed, controls.altitude, controls.fov,
-            camera.aspect, renderer.domElement.height / drawingPixelRatio));
+            camera.aspect, renderer.domElement.height / drawingPixelRatio, controls.roll));
         groupMap.update(date);
     }
 

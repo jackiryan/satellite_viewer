@@ -1,33 +1,63 @@
 /* skyViewControls.js - look around the sky from the ground (skyview.js)
  *
- * The camera stands at the observer (observer.js) and turns the way a person does: around the
- * zenith to face a compass direction (azimuth) and up or down from the horizon (altitude),
- * never tilting the horizon. That is why the view is kept as azimuth and altitude rather than
- * as a free rotation, as the star map's controls (skyControls.js) do: the horizon stays level
- * however the sky is dragged, and the page can say where the view is pointing.
+ * The camera stands at the observer (observer.js) and turns as the sky is dragged. Its
+ * orientation is kept as a rotation (a quaternion) in the observer's local frame, x east, y up,
+ * z south, and the observer turns with the Earth, so the camera's orientation in the scene is
+ * rebuilt every frame:
+ *     camera.quaternion = observer.frame * orientation
+ * Where the view is pointing (its azimuth and altitude, for the page's readout) and how far it
+ * is turned from level (its roll) are worked out from the orientation, not kept: kept as two
+ * angles with the horizon always level, the view could not be taken past the zenith, and near it
+ * a small movement of the pointer swung it right round (gimbal lock). The arithmetic is in
+ * skyViewRotation.js.
  *
- * The observer turns with the Earth, so the camera's orientation in the scene is rebuilt from
- * observer.frame every frame:
- *     camera.quaternion = observer.frame * Ry(-azimuth) * Rx(altitude)
- * observer.frame looks north with the zenith up; Rx tips the view up by the altitude, and Ry
- * then turns it east (clockwise seen from above) by the azimuth.
+ * Dragging grabs the sky: the view turns by the smallest rotation that keeps the point of the
+ * sky that was grabbed under the pointer, wherever on the sky that is, straight through the
+ * zenith and out the other side included. The same holds the sky between two fingers as they
+ * pinch, and the point under the cursor as the wheel zooms.
  *
- * Near the zenith, azimuth and altitude meet the usual trouble of a mount like this (gimbal
- * lock): straight up, every azimuth is the same direction, so holding a point there under the
- * pointer would spin the view round at any speed, or flip it round by half a turn as the point
- * crosses the top. So a drag holds the point under the pointer only where that works smoothly.
- * Near the top, or where the point can't be held without tipping past the zenith, the view turns
- * by the pointer's movement instead: up and down tip it, and across turns it about the zenith at
- * a rate that stays within bounds, the way the satellites page's orbit controls turn about the
- * pole. The drag then picks the sky up again under the pointer, so it never jumps.
+ * Turning freely like that tips the horizon, which looks wrong wherever there is a horizon to
+ * see, so the view is levelled: the roll is taken out, as hard as the view is low. Below
+ * LEVEL_FULL_BELOW it is taken out completely: a drag there turns the view about the zenith and
+ * tips it up and down, the horizon stays level, and the grabbed point stays under the pointer,
+ * exactly as if the view were kept as an azimuth and an altitude. From there up the pull fades,
+ * and above LEVEL_NONE_ABOVE there is none: the view turns freely about the zenith, where no
+ * horizon is in sight to look tilted. There are two ways the roll is taken out:
+ *   - While the sky is held, by turning the view about the held point, which keeps it under the
+ *     pointer. As the pointer moves, the view may turn up to LEVEL_GRIP times as far as the
+ *     pointer went, which is more than staying level takes, except with a point held close to
+ *     the zenith or far out to the side of a wide view. There, a level view can barely show the
+ *     point where it is held, or can't at all, and staying level about it would swing the view
+ *     right round, so the levelling lets go of the point (see grip() below), and one of the two
+ *     gives way. Low in the sky it is the hold: the view stays level, turning about its middle
+ *     instead, and the point slips from under the pointer, as it did when the view could not
+ *     roll at all. Higher up, where the pull is fading, it is the horizon: the point stays
+ *     under the pointer and the view rolls. Either way the view never spins.
+ *     A view that has been pulled over the top, which is upside down, is left upside down for
+ *     as long as it is held: turning it about the held point would swing it half way round the
+ *     pointer (see uprightness() below). And a view left rolled under a pointer that has
+ *     stopped moving is levelled about the held point, where it can be, at the pace below.
+ *   - Otherwise, by turning the view about its own middle, so that what is in the middle stays
+ *     there: after a drag is let go, while coasting, and after lookAt(), over a moment
+ *     (LEVEL_SECONDS, LEVEL_MAX_RATE), or at once for someone who has asked for less motion.
+ * So a view dragged over the top comes down the far side upside down, following the pointer,
+ * and rights itself by turning round on the spot once it is let go, as fast as it is low:
+ * within a second or two where the levelling pulls fully, more gently higher up, and not at all
+ * near the zenith. It waits a moment before it starts to (LEVEL_PAUSE), so that a second stroke
+ * of the finger straight after the first carries the sky on the same way.
+ *
+ * The middle of the view can't go lower than MIN_ALTITUDE: a drag, a coast or a key that would
+ * take it there tips the view no further, and a drag picks the sky up again where it is.
  *
  * Input:
- *   drag (mouse, pen, one finger)  grabs the sky: the point under the pointer stays under it
- *                                  (see above for near the zenith), then coasts for a moment
- *                                  after release
+ *   drag (mouse, pen, one finger)  grabs the sky: the point under the pointer stays under it,
+ *                                  then the view coasts for a moment after release
  *   pinch                          zooms (and pans with the fingers' midpoint)
  *   wheel                          zooms smoothly, about the point under the cursor
- *   arrow keys, + and -            pan and zoom while the canvas has the focus
+ *   arrow keys, + and -            pan and zoom while the canvas has the focus: left and right
+ *                                  turn the view about the zenith, up and down tip it toward
+ *                                  the zenith and away from it. Up stops at the zenith (it
+ *                                  doesn't carry on over, as a drag does).
  *   tap or click                   dispatched as a 'tap' event, for picking things in the sky
  *
  * Events: 'start' and 'end' around a drag or pinch, and 'tap' with { clientX, clientY,
@@ -35,11 +65,69 @@
  */
 import * as THREE from 'three';
 import { easeInOutCubic, prefersReducedMotion } from './motion.js';
+import {
+    levelOrientation, viewAngles, viewDirection, holdUnder, levelSpin, spinAbout, rollBy,
+    levelWeight, levellingStep, raiseTo, levelAxis
+} from './skyViewRotation.js';
 
 const DEG = Math.PI / 180;
 
+/* Levelling: how the view is brought back to a level horizon (see above). These set how it
+ * feels, and are meant to be tuned by hand.
+ *
+ * LEVEL_FULL_BELOW   With the middle of the view below this altitude (degrees) the view is kept
+ *                    level, as it would be if it could not roll at all. Lower it, and more of
+ *                    the upper sky turns freely under the finger, with a horizon that may be in
+ *                    sight tipping as it does (the horizon is on a phone's screen with the
+ *                    middle of the view up to about 40 degrees, and on a wide window's to about
+ *                    35; zoomed right out, to 55). Raise it, and the view stays level closer to
+ *                    the zenith, and a point grabbed high up swings it round faster: holding a
+ *                    point at this altitude level turns the view 1 / cos(altitude) times as far
+ *                    as the pointer moves across, which is 2 at 60 degrees and 3 at 70. (From
+ *                    here to half way up to LEVEL_NONE_ABOVE is also where a held point stops
+ *                    giving way to a level horizon, and the horizon starts to give way to it.)
+ * LEVEL_NONE_ABOVE   With the middle of the view above this altitude (degrees) nothing levels
+ *                    it. 90 less this is the size of the patch about the zenith where the sky
+ *                    turns freely and stays as it is left. Raise it for a smaller patch: the
+ *                    view then begins to right itself sooner after coming over the top, and
+ *                    turns round faster near the zenith as it does. Between the two altitudes
+ *                    the pull eases from full to none, so keep them some way apart: close
+ *                    together, the levelling comes in with a jolt.
+ * LEVEL_SECONDS      The time (seconds) in which a view that has been let go loses all but
+ *                    1 / e (about a third) of its roll, where the pull is full; where it is
+ *                    weaker, longer in proportion. Smaller is snappier, larger is lazier.
+ * LEVEL_MAX_RATE     The fastest a view that has been let go turns to right itself (degrees a
+ *                    second), where the pull is full. This is what sets the pace of a view that
+ *                    is far over or upside down: half a turn takes 180 / LEVEL_MAX_RATE seconds
+ *                    and then settles over a few LEVEL_SECONDS. Lower is calmer and slower.
+ * LEVEL_PAUSE        How long (seconds) a view that is let go upside down waits before it starts
+ *                    to turn round, and then how long it takes to get up to speed. (One that is
+ *                    only tipped starts at once; on its side or further over, it waits.) Within
+ *                    the wait, another stroke carries the sky on as the last one left it, so
+ *                    the sky can be pulled over the top and on down in several strokes. Longer
+ *                    gives more time between strokes, and leaves the view upside down for longer
+ *                    after the last; at 0 it turns round the moment it is let go, briskly, and a
+ *                    stroke that follows catches it part of the way round, where it stays for as
+ *                    long as it is held.
+ * LEVEL_GRIP         While the sky is held, how far the levelling may turn the view about the
+ *                    held point, as a multiple of how far the pointer moved (scaled down, like
+ *                    the rest, where the pull is weaker). Staying exactly level takes up to
+ *                    1 / cos(altitude of the held point) of it for a point straight ahead (more
+ *                    for one off to the side), so 4 keeps the horizon level with points held as
+ *                    high as 75 degrees, and beyond that the levelling lets go of the point (low
+ *                    in the sky the point then slips from under the pointer; higher up the
+ *                    horizon tips). Larger keeps hold of points nearer the zenith, which then
+ *                    swing the view round faster; smaller is steadier, and lets go sooner when a
+ *                    high point is dragged across.
+ */
+export const LEVEL_FULL_BELOW = 60;
+export const LEVEL_NONE_ABOVE = 78;
+export const LEVEL_SECONDS = 0.12;
+export const LEVEL_MAX_RATE = 200;
+export const LEVEL_PAUSE = 0.3;
+export const LEVEL_GRIP = 4;
+
 export const MIN_ALTITUDE = -5;  // a little below the horizon, to see where things set
-export const MAX_ALTITUDE = 90;  // straight up; past it the view would turn upside down
 export const MIN_FOV = 5;        // degrees, vertical: about what binoculars show
 export const MAX_FOV = 110;      // wider than this a rectilinear view stretches badly at the edges
 
@@ -85,24 +173,24 @@ const PAN_KEYS = {
     ArrowUp: [0, 1],
     ArrowDown: [0, -1]
 };
-// Near the zenith (see the top of this file): a held point higher than this (degrees) is turned
-// by the pointer's movement rather than held, and a degree of the pointer's sideways movement
-// turns the azimuth by at most 1 / cos of it, about 5.8 degrees, much as the satellites page's
-// orbit controls turn about the pole
-const GRAB_MAX_ALTITUDE = 80;
-// A held point that would turn the view more than this many times as far as the pointer moved
-// (plus a little slack, in degrees) is too close to the zenith to hold smoothly
-const GRAB_MAX_RATIO = 3;
-const GRAB_SLACK = 0.5;
 
 const ZOOM_IN_KEYS = new Set(['+', '=', 'Add']);
 const ZOOM_OUT_KEYS = new Set(['-', '_', 'Subtract']);
 
+// Roll (radians) too small to be worth taking out, and the roll at which a view that is being
+// levelled is made exactly level
+const LEVEL = 1e-9;
+const NEARLY_LEVEL = 1e-5;
+
 const _ray = new THREE.Vector3();
-const _azimuthTurn = new THREE.Quaternion();
-const _altitudeTurn = new THREE.Quaternion();
-const X_AXIS = new THREE.Vector3(1, 0, 0);
+const _direction = new THREE.Vector3();
+const _onward = new THREE.Vector3();
+const _axis = new THREE.Vector3();
+const _turn = new THREE.Quaternion();
+const _angles = { azimuth: 0, altitude: 0, roll: 0 };
+const _level = { spin: NaN, purchase: 0 };
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const FORWARD = new THREE.Vector3(0, 0, -1);
 
 // Azimuth in [0, 360)
 function wrapAzimuth(azimuth) {
@@ -114,6 +202,48 @@ function azimuthDelta(from, to) {
     return ((to - from) % 360 + 540) % 360 - 180;
 }
 
+// Unit vector in the observer's local frame (x east, y up, z south) toward an azimuth and
+// altitude (degrees)
+function localDirection(azimuth, altitude, target) {
+    const level = Math.cos(altitude * DEG);
+    return target.set(level * Math.sin(azimuth * DEG), Math.sin(altitude * DEG), -level * Math.cos(azimuth * DEG));
+}
+
+// How hard the levelling pulls on a view whose middle is at an altitude (degrees), 0 to 1
+function levelPull(altitude) {
+    return levelWeight(altitude, LEVEL_FULL_BELOW, LEVEL_NONE_ABOVE);
+}
+
+// How far lookAt() treats a view whose middle is at an altitude (degrees) as a level one, to be
+// turned round in azimuth and kept level, from 1 (wholly) to 0 (not at all: it is near the
+// zenith, and is taken straight to where it is going, as it is). It goes on higher than the
+// levelling's own pull: a view turned to a satellite 75 degrees up should arrive level, as one
+// would by turning round and looking up; it is the last few degrees to the zenith where turning
+// round becomes spinning on the spot. Wholly up to LEVEL_NONE_ABOVE, not at all from half way
+// from there to the zenith.
+function levelTurn(altitude) {
+    return levelWeight(altitude, LEVEL_NONE_ABOVE, (LEVEL_NONE_ABOVE + 90) / 2);
+}
+
+// How far a view with this much roll (radians) is the right way up: 1 when level, falling to 0
+// on its side, and 0 upside down. The levelling that keeps pace with the pointer, or with the
+// view's own movement, pulls this much less: a view that is the right way up is kept level, and
+// one that has been pulled over the top is left upside down in the hand, rather than swung half
+// way round the pointer to right it, and once let go is turned round at the levelling's own
+// pace, however fast it is coasting.
+function uprightness(roll) {
+    return Math.max(0, Math.cos(roll));
+}
+
+// How much of its grip the levelling has on a held view, from 0 to 1, by the purchase that
+// turning about the held point has on the roll (see levelSpin in skyViewRotation.js): all of it
+// where staying level takes no more than LEVEL_GRIP times the pointer's movement, less beyond,
+// and none where it could take 2.5 times that, so that a point held where a level view can
+// barely show it doesn't swing the view right round (see follow() for what happens instead).
+function grip(purchase) {
+    return THREE.MathUtils.smoothstep(purchase * LEVEL_GRIP, 0.4, 1);
+}
+
 export class SkyViewControls extends THREE.EventDispatcher {
     constructor(camera, domElement, observer) {
         super();
@@ -121,10 +251,15 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.domElement = domElement;
         this.observer = observer;
 
-        // Start out looking toward the equator, where the stars and most satellites cross the
-        // sky, a third of the way up. The page usually sets its own view with setView().
-        this.azimuth = observer.latitude >= 0 ? 180 : 0;
-        this.altitude = 30;
+        // The view: the camera's orientation in the observer's local frame (see the top of
+        // this file). It starts out looking toward the equator, where the stars and most
+        // satellites cross the sky, a third of the way up. The page usually sets its own view
+        // with setView().
+        this.orientation = levelOrientation(observer.latitude >= 0 ? 180 : 0, 30);
+        // where that points and how far it is rolled, in degrees: read through azimuth,
+        // altitude, roll and viewAltAz, and worked out again whenever the orientation changes
+        // (applyOrientation)
+        this.view = { azimuth: 0, altitude: 0, roll: 0 };
         this.fov = SkyViewControls.defaultFov(camera.aspect);
         this.targetFov = this.fov;     // the wheel and keys ease fov toward this
         this.screenFov = this.fov;     // the default for the screen's shape (see update())
@@ -133,13 +268,16 @@ export class SkyViewControls extends THREE.EventDispatcher {
 
         this.pointers = new Map();     // pointerId -> { x, y } (client pixels), while pressed
         this.press = null;             // the press that may become a tap or a drag
-        this.grab = null;              // the dragging pointer and the sky direction it holds
+        this.grab = null;              // the dragging pointer and the sky it holds (see hold())
         this.pinch = null;             // the pinch's starting finger spread and view width
         this.zoomAnchor = null;        // the point the wheel zooms about
-        this.velocity = { azimuth: 0, altitude: 0 }; // coasting, degrees per second
-        this.samples = [];             // recent { time, azimuth, altitude } of the drag
+        // coasting: the rate the view is turning at, about an axis in the local frame (radians
+        // per second, along the axis)
+        this.velocity = new THREE.Vector3();
+        this.samples = [];             // recent { time, orientation } of the drag
         this.animation = null;         // set by lookAt()
         this.keys = new Set();         // keys held down
+        this.rested = Infinity;        // seconds since a pointer was last down (see updateLevel)
         // the canvas's client rect, read when a press starts or the wheel turns (not every
         // frame, which would force a layout)
         this.rect = null;
@@ -174,13 +312,12 @@ export class SkyViewControls extends THREE.EventDispatcher {
 
     // ---- The view -------------------------------------------------------------------------
 
-    // Look at once toward an azimuth and altitude (degrees), and optionally set the field of
-    // view. Stops any animation and coasting.
+    // Look at once toward an azimuth and altitude (degrees), with the horizon level, and
+    // optionally set the field of view. Stops any animation and coasting.
     setView(azimuth, altitude, fov) {
         this.animation = null;
         this.stopMotion();
-        this.azimuth = wrapAzimuth(azimuth);
-        this.altitude = THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, MAX_ALTITUDE);
+        levelOrientation(wrapAzimuth(azimuth), THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, 90), this.orientation);
         if (fov !== undefined) {
             this.fov = this.targetFov = THREE.MathUtils.clamp(fov, MIN_FOV, MAX_FOV);
             this.zoomAnchor = null;
@@ -188,33 +325,72 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.applyOrientation();
     }
 
-    // Turn smoothly to look along a direction in the scene (a unit vector), the short way
-    // round in azimuth. The field of view is left as it is. Any drag cancels it.
+    /* Turn smoothly to look along a direction in the scene (a unit vector). The field of view
+     * is left as it is. Any drag cancels it.
+     *
+     * The view turns as a person does, round in azimuth the short way while it tips up or down,
+     * and stays level. To or from near the zenith, where going round in azimuth would spin the
+     * view about on the way, the middle of the view goes straight there instead, along the great
+     * circle. Between the two (see levelTurn() above) the path is a mixture of them. The view is
+     * carried along the path without being twisted, and whatever roll each step adds is taken
+     * out (updateLevel), which keeps a level view level on its way round. Whatever roll it has
+     * besides (it set out rolled, from near the zenith) is taken out as it goes, so that it
+     * arrives level, unless it is going near the zenith: there it arrives as it comes.
+     */
     lookAt(direction) {
         const { azimuth, altitude } = this.observer.altAz(direction);
-        const toAltitude = THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, MAX_ALTITUDE);
-        // straight up, the azimuth is undefined: keep facing the same way
-        const toAzimuth = altitude > 89.99 ? this.azimuth : azimuth;
+        const toAltitude = THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, 90);
+        const to = localDirection(azimuth, toAltitude, new THREE.Vector3());
         this.stopMotion();
         if (prefersReducedMotion()) {
             this.animation = null;
-            this.azimuth = wrapAzimuth(toAzimuth);
-            this.altitude = toAltitude;
+            holdUnder(this.orientation, FORWARD, to, this.orientation);
+            this.updateLevel(0, 0);
             this.applyOrientation();
             return;
         }
+        const view = viewAngles(this.orientation, _angles);
+        const from = viewDirection(this.orientation, new THREE.Vector3());
+        const angle = from.angleTo(to);
+        // how much of the path is the great circle: all of it if either end is near the zenith.
+        // (From one side of the horizon to the other the great circle could go any way round,
+        // and both ends are low: it isn't used.)
+        const direct = angle > Math.PI - 0.01 ? 0 : 1 - Math.min(levelTurn(view.altitude), levelTurn(toAltitude));
         this.animation = {
             elapsed: 0,
-            fromAzimuth: this.azimuth,
-            turnAzimuth: azimuthDelta(this.azimuth, toAzimuth),
-            fromAltitude: this.altitude,
+            levelled: 0,
+            from,
+            to,
+            angle,
+            direct,
+            level: levelTurn(toAltitude),
+            fromAzimuth: view.azimuth,
+            turnAzimuth: azimuthDelta(view.azimuth, azimuth),
+            fromAltitude: view.altitude,
             toAltitude
         };
     }
 
-    // Where the view is pointing, for the page's readout ("Looking NE · 42° up")
+    // Where the view is pointing, for the page's readout ("Looking NE · 42° up"): the azimuth
+    // and altitude of its middle (degrees), however it is rolled
     get viewAltAz() {
-        return { azimuth: this.azimuth, altitude: this.altitude, fov: this.fov };
+        return { azimuth: this.view.azimuth, altitude: this.view.altitude, fov: this.fov };
+    }
+
+    // The compass direction (degrees from north through east) and the altitude (degrees, never
+    // more than 90) of the middle of the view, and how far the view is turned about its middle
+    // from level (degrees, -180 to 180; 0 wherever the levelling has finished). Set the view
+    // with setView().
+    get azimuth() {
+        return this.view.azimuth;
+    }
+
+    get altitude() {
+        return this.view.altitude;
+    }
+
+    get roll() {
+        return this.view.roll;
     }
 
     // ---- Per frame ------------------------------------------------------------------------
@@ -233,25 +409,63 @@ export class SkyViewControls extends THREE.EventDispatcher {
             this.screenFov = screenFov;
         }
 
-        if (this.animation) {
-            const a = this.animation;
-            a.elapsed += dt;
-            const t = Math.min(1, a.elapsed / LOOK_SECONDS);
-            const eased = easeInOutCubic(t);
-            this.azimuth = wrapAzimuth(a.fromAzimuth + a.turnAzimuth * eased);
-            this.altitude = THREE.MathUtils.lerp(a.fromAltitude, a.toAltitude, eased);
-            if (t === 1) this.animation = null;
-        }
+        this.rested = this.pointers.size > 0 ? 0 : this.rested + dt;
 
-        this.updateKeys(dt);
-        this.updateInertia(dt);
+        // how far (radians) the view turns of its own accord in this frame, and how far it was
+        // rolled before it did
+        const rolled = Math.abs(viewAngles(this.orientation, _angles).roll) * DEG;
+        // (lookAt() keeps a view level on its way higher up than the levelling otherwise would)
+        const turning = this.animation ? this.animation.level : 0;
+        const moved = this.updateAnimation(dt) + this.updateKeys(dt) + this.updateInertia(dt);
+        if (raiseTo(this.orientation, MIN_ALTITUDE)) {
+            this.stopSinking();
+        }
+        this.updateLevel(dt, moved, rolled, turning);
         this.updateZoom(dt);
         this.applyOrientation();
     }
 
-    // The arrow keys pan by a share of the view's height per second; + and - zoom
+    // lookAt()'s turn: move the middle of the view to where it should be by now along its
+    // path. Returns how far it moved (radians).
+    updateAnimation(dt) {
+        const a = this.animation;
+        if (!a) return 0;
+        a.elapsed += dt;
+        const t = Math.min(1, a.elapsed / LOOK_SECONDS);
+        const eased = easeInOutCubic(t);
+        if (t === 1) {
+            _onward.copy(a.to);
+            this.animation = null;
+        } else {
+            // round in azimuth and up in altitude
+            localDirection(a.fromAzimuth + a.turnAzimuth * eased,
+                THREE.MathUtils.lerp(a.fromAltitude, a.toAltitude, eased), _onward);
+            if (a.direct > 0 && a.angle > 1e-6) {
+                // and straight there along the great circle
+                const sine = Math.sin(a.angle);
+                _direction.copy(a.from).multiplyScalar(Math.sin((1 - eased) * a.angle) / sine)
+                    .addScaledVector(a.to, Math.sin(eased * a.angle) / sine);
+                _onward.lerp(_direction, a.direct).normalize();
+            }
+        }
+        const moved = viewDirection(this.orientation, _direction).angleTo(_onward);
+        holdUnder(this.orientation, FORWARD, _onward, this.orientation);
+        // Of the roll it has, take out the share that this step is of the time still to go (all
+        // of it, with the last step), or less where it is going somewhere the levelling pulls
+        // less. The shares start and end small, so the view turns about its middle gently.
+        const levelled = THREE.MathUtils.smoothstep(t, 0, 1);
+        const share = a.level * (levelled - a.levelled) / (1 - a.levelled);
+        a.levelled = levelled;
+        if (share > 0) {
+            rollBy(this.orientation, -viewAngles(this.orientation, _angles).roll * DEG * Math.min(share, 1));
+        }
+        return moved;
+    }
+
+    // The arrow keys pan by a share of the view's height per second; + and - zoom. Returns how
+    // far the view turned (radians).
     updateKeys(dt) {
-        if (this.keys.size === 0) return;
+        if (this.keys.size === 0) return 0;
         let x = 0;
         let y = 0;
         let zoom = 0;
@@ -265,30 +479,106 @@ export class SkyViewControls extends THREE.EventDispatcher {
                 zoom += 1;
             }
         }
-        const step = KEY_PAN_RATE * this.fov * dt;
-        // a degree of azimuth is shorter on the sky the higher up it is
-        this.azimuth = wrapAzimuth(this.azimuth + x * step / Math.max(Math.cos(this.altitude * DEG), 0.25));
-        this.altitude = THREE.MathUtils.clamp(this.altitude + y * step, MIN_ALTITUDE, MAX_ALTITUDE);
+        const step = KEY_PAN_RATE * this.fov * dt * DEG;
+        if (x !== 0) {
+            // Left and right turn the view about the zenith, east for right. A degree of that
+            // is shorter on the sky the higher up it is.
+            const altitude = viewAngles(this.orientation, _angles).altitude;
+            spinAbout(this.orientation, Y_AXIS, -x * step / Math.max(Math.cos(altitude * DEG), 0.25));
+        }
+        if (y !== 0) {
+            // Up and down tip it toward the zenith and away from it, about the level axis
+            // across the view, which leaves it facing the same way and as level as it was.
+            // Up stops at the zenith; down from there is down the screen.
+            const altitude = viewAngles(this.orientation, _angles).altitude;
+            spinAbout(this.orientation, levelAxis(this.orientation, _axis),
+                Math.min(y * step, (90 - altitude) * DEG));
+        }
         if (zoom !== 0) {
             this.zoomAnchor = null;
             this.targetFov = THREE.MathUtils.clamp(this.targetFov * Math.exp(zoom * KEY_ZOOM_RATE * dt),
                 MIN_FOV, MAX_FOV);
         }
+        return (Math.abs(x) + Math.abs(y)) * step;
     }
 
+    // Coasting: carry on turning at the rate the drag left off at, which falls away. Returns
+    // how far the view turned (radians).
     updateInertia(dt) {
         const v = this.velocity;
-        if (v.azimuth === 0 && v.altitude === 0) return;
-        this.azimuth = wrapAzimuth(this.azimuth + v.azimuth * dt);
-        const altitude = this.altitude + v.altitude * dt;
-        this.altitude = THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, MAX_ALTITUDE);
-        if (altitude !== this.altitude) v.altitude = 0; // ran into the horizon or the zenith
+        const rate = v.length();
+        if (rate === 0) return 0;
+        spinAbout(this.orientation, _axis.copy(v).divideScalar(rate), rate * dt);
 
-        const decay = Math.exp(-dt / INERTIA_SECONDS);
-        v.azimuth *= decay;
-        v.altitude *= decay;
-        if (this.angularSpeed(v.azimuth, v.altitude) < MIN_INERTIA_SPEED * this.fov) {
-            v.azimuth = v.altitude = 0;
+        v.multiplyScalar(Math.exp(-dt / INERTIA_SECONDS));
+        if (this.viewSpeed(v) < MIN_INERTIA_SPEED * this.fov) {
+            v.set(0, 0, 0);
+        }
+        return rate * dt;
+    }
+
+    // The view has been stopped at its lowest: coasting carries it no lower
+    stopSinking() {
+        const v = this.velocity;
+        if (v.lengthSq() === 0) return;
+        // turning about the level axis across the view tips it up, or (backwards) down
+        const tipping = v.dot(levelAxis(this.orientation, _axis));
+        if (tipping < 0) v.addScaledVector(_axis, -tipping);
+    }
+
+    /* Level the view: take out some of its roll, as hard as the view is low (see the top of
+     * this file). `moved` is how far (radians) the view turned of its own accord in this frame,
+     * coasting, to the keys or to lookAt(), and `rolled` how much roll it had before it did.
+     *
+     * With nothing held, the view turns about its own middle, which stays where it is. Whatever
+     * roll its own movement has just added is taken out at once (up to LEVEL_GRIP times as far
+     * as it moved), which keeps a view that started level exactly level as it coasts or is
+     * turned by lookAt() (`turning` is how far lookAt() has that done above where the levelling
+     * pulls, see levelTurn(); it takes care of the rest of the roll itself, at its own pace, so
+     * that is left to it). The roll it had already is taken out a moment's worth at a time
+     * (levellingStep), which is what rights a view that was left rolled, at its own pace. A view
+     * that is the right way up starts on that at once. One that is on its side or upside down
+     * waits LEVEL_PAUSE after the pointer was last down, and comes up to speed over as long
+     * again: a press in that time, or while it is turning round, holds it as it is. For someone
+     * who has asked for less motion it is level at once.
+     *
+     * With the sky held (a drag or a pinch), the view turns about the held point instead, toward
+     * the nearest level view that keeps it under the pointer (levelSpin), if there is one;
+     * follow() does the same as the pointer moves.
+     */
+    updateLevel(dt, moved, rolled = 0, turning = 0) {
+        const view = viewAngles(this.orientation, _angles);
+        const pull = levelPull(view.altitude);
+        const kept = Math.max(pull, Math.min(turning, levelTurn(view.altitude)));
+        if (kept === 0) return;
+
+        const roll = view.roll * DEG;
+        const size = Math.abs(roll);
+        const hold = this.grab ?? this.pinch;
+        if (hold) {
+            const { spin, purchase } = levelSpin(this.orientation, hold.local, _level);
+            if (!(Math.abs(spin) > LEVEL) || prefersReducedMotion()) return;
+            // no faster about the held point than it would turn about its middle if let go
+            const turn = Math.sign(spin) * Math.min(Math.abs(spin), levellingStep(size,
+                pull * uprightness(roll) * grip(purchase), dt, LEVEL_SECONDS, LEVEL_MAX_RATE * DEG));
+            spinAbout(this.orientation, hold.local, turn);
+            spinAbout(hold.base, hold.local, turn);
+            if (raiseTo(this.orientation, MIN_ALTITUDE)) {
+                this.takeHoldAgain(hold, this.cameraRay(hold.x, hold.y, _ray));
+            }
+            return;
+        }
+
+        if (size <= LEVEL) return;
+        const upright = uprightness(roll);
+        const ready = upright + (1 - upright) * THREE.MathUtils.smoothstep(this.rested, LEVEL_PAUSE, 2 * LEVEL_PAUSE);
+        const step = prefersReducedMotion() ? size
+            : Math.min(Math.max(size - rolled, 0), kept * upright * LEVEL_GRIP * moved)
+                + levellingStep(size, pull * ready * (1 - turning), dt, LEVEL_SECONDS, LEVEL_MAX_RATE * DEG);
+        if (size - step < NEARLY_LEVEL) {
+            levelOrientation(view.azimuth, view.altitude, this.orientation);
+        } else {
+            rollBy(this.orientation, -Math.sign(roll) * step);
         }
     }
 
@@ -299,22 +589,13 @@ export class SkyViewControls extends THREE.EventDispatcher {
         const t = 1 - Math.exp(-dt / ZOOM_EASE_SECONDS);
         // ease in the logarithm, so zooming in and out feel the same
         let fov = Math.exp(THREE.MathUtils.lerp(Math.log(this.fov), Math.log(this.targetFov), t));
-        const previousFov = this.fov;
         if (Math.abs(fov / this.targetFov - 1) < 1e-3) fov = this.targetFov;
         this.setFov(fov);
         if (this.zoomAnchor && !this.grab) {
             const anchor = this.zoomAnchor;
-            const fromAzimuth = this.azimuth;
-            const fromAltitude = this.altitude;
-            const heldAltitude = Math.asin(THREE.MathUtils.clamp(anchor.local.y, -1, 1)) / DEG;
-            const held = heldAltitude < GRAB_MAX_ALTITUDE && this.holdUnder(anchor.local, anchor.x, anchor.y);
-            const turned = Math.abs(azimuthDelta(fromAzimuth, this.azimuth)) * Math.cos(heldAltitude * DEG);
-            if (!held || turned > GRAB_MAX_RATIO * Math.abs(fov - previousFov) + GRAB_SLACK) {
-                // near the zenith: zoom about the middle of the view instead
-                this.azimuth = fromAzimuth;
-                this.altitude = fromAltitude;
-                this.zoomAnchor = null;
-            }
+            // from where the view is now (the keys may have turned it since the last frame)
+            anchor.base.copy(this.orientation);
+            this.follow(anchor, anchor.x, anchor.y);
         }
         if (fov === this.targetFov) this.zoomAnchor = null;
     }
@@ -331,12 +612,11 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.camera.updateProjectionMatrix();
     }
 
-    // camera.quaternion = observer.frame * Ry(-azimuth) * Rx(altitude)
+    // camera.quaternion = observer.frame * orientation
     applyOrientation() {
         this.applyFov();
-        _azimuthTurn.setFromAxisAngle(Y_AXIS, -this.azimuth * DEG);
-        _altitudeTurn.setFromAxisAngle(X_AXIS, this.altitude * DEG);
-        this.camera.quaternion.copy(this.observer.frame).multiply(_azimuthTurn).multiply(_altitudeTurn);
+        viewAngles(this.orientation, this.view);
+        this.camera.quaternion.copy(this.observer.frame).multiply(this.orientation);
         this.camera.updateMatrixWorld();
     }
 
@@ -355,99 +635,80 @@ export class SkyViewControls extends THREE.EventDispatcher {
     // Direction under a point of the canvas, in the observer's local frame (x east, y up,
     // z south), which stays put on the sky as the Earth turns the scene under it
     localDirectionUnder(clientX, clientY, target) {
-        this.cameraRay(clientX, clientY, target);
-        _azimuthTurn.setFromAxisAngle(Y_AXIS, -this.azimuth * DEG);
-        _altitudeTurn.setFromAxisAngle(X_AXIS, this.altitude * DEG);
-        return target.applyQuaternion(_altitudeTurn).applyQuaternion(_azimuthTurn);
+        return this.cameraRay(clientX, clientY, target).applyQuaternion(this.orientation);
     }
 
-    // Set the azimuth and altitude so that a direction (observer's local frame) shows under a
-    // point of the canvas. With no roll, the altitude alone decides how high the direction
-    // shows, so it is solved first, and the azimuth then lines it up sideways. If the point
-    // can't be reached without tipping past the zenith or below MIN_ALTITUDE, it gets as close
-    // as it can. Returns false in that case, or if it couldn't line up the azimuth.
-    holdUnder(local, clientX, clientY) {
-        const v = this.cameraRay(clientX, clientY, _ray);
-        // After tipping the camera up by a, the ray's height is
-        //   vy cos(a) - vz sin(a) = r cos(a + phi), with r = |(vy, vz)| and phi = atan2(vz, vy),
-        // which must equal the direction's height (the sine of its altitude).
-        const r = Math.hypot(v.y, v.z);
-        const phi = Math.atan2(v.z, v.y);
-        const c = Math.acos(THREE.MathUtils.clamp(local.y / Math.max(r, 1e-9), -1, 1));
-        // two tilts put it at that height; take the one nearer the current view
-        const current = this.altitude * DEG;
-        const a1 = c - phi;
-        const a2 = -c - phi;
-        const near = (a) => Math.abs(Math.atan2(Math.sin(a - current), Math.cos(a - current)));
-        let altitude = (near(a1) <= near(a2) ? a1 : a2) / DEG;
-        altitude = ((altitude + 180) % 360 + 360) % 360 - 180;
-        this.altitude = THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, MAX_ALTITUDE);
-        let exact = this.altitude === altitude && Math.abs(local.y) <= r + 1e-9;
+    // Take hold of the sky under a point of the canvas: { local, x, y, base }, the direction
+    // held (observer's local frame), where the pointer is, and the orientation that the view's
+    // turns are worked out from while it is held (see holdUnder in skyViewRotation.js)
+    hold(clientX, clientY) {
+        return {
+            local: this.localDirectionUnder(clientX, clientY, new THREE.Vector3()),
+            x: clientX,
+            y: clientY,
+            base: this.orientation.clone()
+        };
+    }
 
-        // The ray's azimuth after the tilt; turning the camera by the azimuth adds to it
-        const a = this.altitude * DEG;
-        const wx = v.x;
-        const wz = v.y * Math.sin(a) + v.z * Math.cos(a);
-        const rayAzimuth = Math.atan2(wx, -wz) / DEG;
-        const targetAzimuth = Math.atan2(local.x, -local.z) / DEG;
-        // straight up or down, the azimuth is undefined: leave it be
-        if (Math.hypot(local.x, local.z) > 1e-6 && Math.hypot(wx, wz) > 1e-6) {
-            this.azimuth = wrapAzimuth(targetAzimuth - rayAzimuth);
-        } else {
-            exact = false;
+    /* Keep a held point of the sky (see hold()) under the pointer, which has moved to a point of
+     * the canvas, or under which the sky has moved because the field of view changed (a pinch,
+     * the wheel).
+     *
+     * The view turns by the smallest rotation that puts the point there, and then about the
+     * point, which keeps it there, toward level: as far as it takes where the levelling pulls
+     * fully, but no further than LEVEL_GRIP times as far as the pointer moved (see the top of
+     * this file). If that would take the middle of the view below MIN_ALTITUDE it stops there,
+     * and the sky is picked up again where it is, so that the drag carries on from there.
+     *
+     * Where turning about the point has little or no purchase on the roll (a point high in the
+     * sky is held, or ends up as the wheel zooms out, further to the side than a level view can
+     * show it), then low in the sky, where the view is otherwise kept level, whatever roll
+     * keeping the point there has added is taken out about the middle of the view instead, as
+     * far as it would have been about the point, and the point slips from under the pointer
+     * rather than the horizon tipping. That fades out by half way up to LEVEL_NONE_ABOVE: higher
+     * than that the point is always kept where it is.
+     */
+    follow(hold, clientX, clientY) {
+        const orientation = this.orientation;
+        const rolled = Math.abs(viewAngles(orientation, _angles).roll) * DEG;
+        const ray = this.cameraRay(clientX, clientY, _ray);
+        // how far the held point is from the pointer: how far the pointer moved over the sky
+        const moved = _direction.copy(ray).applyQuaternion(orientation).angleTo(hold.local);
+        holdUnder(hold.base, ray, hold.local, orientation);
+
+        const { spin, purchase } = levelSpin(orientation, hold.local, _level);
+        const held = grip(purchase);
+        if (Math.abs(spin) > LEVEL) {
+            const view = viewAngles(orientation, _angles);
+            const limit = LEVEL_GRIP * held * levelPull(view.altitude) * uprightness(view.roll * DEG) * moved;
+            const turn = THREE.MathUtils.clamp(spin, -limit, limit);
+            spinAbout(orientation, hold.local, turn);
+            // the base is turned with it, so the next position is worked out from the same turn
+            spinAbout(hold.base, hold.local, turn);
         }
-        return exact;
-    }
-
-    // Keep a point of the sky under a moving pointer (a drag, or the middle of a pinch).
-    // hold: { local, x, y }, the direction held (observer's local frame) and where the pointer
-    // was last. Holds the point exactly where that turns the view smoothly; near the zenith (see
-    // the top of this file) turns the view by the pointer's movement and picks the sky up again
-    // under the pointer. zoomed: how far (degrees) the field of view just changed, which also
-    // moves the held point on screen (a pinch).
-    follow(hold, clientX, clientY, zoomed = 0) {
-        const fromAzimuth = this.azimuth;
-        const fromAltitude = this.altitude;
-        const heldAltitude = Math.asin(THREE.MathUtils.clamp(hold.local.y, -1, 1)) / DEG;
-
-        // how far the pointer moved, in degrees on the sky
-        const before = this.cameraRay(hold.x, hold.y, _ray).clone();
-        const after = this.cameraRay(clientX, clientY, _ray);
-        const moved = before.angleTo(after) / DEG;
-
-        if (heldAltitude < GRAB_MAX_ALTITUDE && this.holdUnder(hold.local, clientX, clientY)) {
-            const limit = GRAB_MAX_RATIO * (moved + zoomed) + GRAB_SLACK;
-            const turned = Math.abs(azimuthDelta(fromAzimuth, this.azimuth)) * Math.cos(heldAltitude * DEG);
-            if (turned <= limit && Math.abs(this.altitude - fromAltitude) <= limit) {
-                hold.x = clientX;
-                hold.y = clientY;
-                return;
+        if (held < 1) {
+            const view = viewAngles(orientation, _angles);
+            const roll = view.roll * DEG;
+            const low = levelWeight(view.altitude, LEVEL_FULL_BELOW, (LEVEL_FULL_BELOW + LEVEL_NONE_ABOVE) / 2);
+            const step = Math.min(Math.abs(roll) - rolled, LEVEL_GRIP * (1 - held) * low * uprightness(roll) * moved);
+            if (step > LEVEL) {
+                rollBy(orientation, -Math.sign(roll) * step);
+                this.takeHoldAgain(hold, ray);
             }
         }
 
-        // Turn by the pointer's movement instead
-        this.azimuth = fromAzimuth;
-        this.altitude = fromAltitude;
-        this.turnBy(before, after);
         hold.x = clientX;
         hold.y = clientY;
-        this.localDirectionUnder(clientX, clientY, hold.local);
+        if (raiseTo(orientation, MIN_ALTITUDE)) {
+            this.takeHoldAgain(hold, ray);
+        }
     }
 
-    // Turn the view by the pointer's movement from one camera ray to another (camera frame):
-    // its rise tips the view down (the sky moves with the pointer), and its sideways movement
-    // turns the azimuth, more so higher up, where a degree of azimuth is a shorter way on the
-    // sky, but never faster than near GRAB_MAX_ALTITUDE
-    turnBy(before, after) {
-        const rise = (Math.atan2(after.y, Math.hypot(after.x, after.z)) -
-            Math.atan2(before.y, Math.hypot(before.x, before.z))) / DEG;
-        const across = (Math.atan2(after.x, -after.z) - Math.atan2(before.x, -before.z)) / DEG;
-        // the height on the sky of the point under the pointer
-        const pointAltitude = this.altitude + Math.atan2(after.y, Math.hypot(after.x, after.z)) / DEG;
-        const stretch = 1 / Math.max(Math.cos(Math.min(Math.abs(pointAltitude), 90) * DEG),
-            Math.cos(GRAB_MAX_ALTITUDE * DEG));
-        this.azimuth = wrapAzimuth(this.azimuth - across * stretch);
-        this.altitude = THREE.MathUtils.clamp(this.altitude - rise, MIN_ALTITUDE, MAX_ALTITUDE);
+    // Hold what is now under the pointer (along a ray of the camera) instead, after the view
+    // was kept from following the point that was held
+    takeHoldAgain(hold, ray) {
+        hold.local.copy(ray).applyQuaternion(this.orientation);
+        hold.base.copy(this.orientation);
     }
 
     // ---- Pointer input --------------------------------------------------------------------
@@ -498,12 +759,8 @@ export class SkyViewControls extends THREE.EventDispatcher {
             // It's a drag. Grab the sky where the press started; the first move then catches
             // up the few pixels the pointer has gone.
             this.beginGesture();
-            this.grab = {
-                pointerId: event.pointerId,
-                local: this.localDirectionUnder(press.x, press.y, new THREE.Vector3()),
-                x: press.x,
-                y: press.y
-            };
+            this.grab = this.hold(press.x, press.y);
+            this.grab.pointerId = event.pointerId;
             this.samples.length = 0;
         }
         if (this.grab && this.grab.pointerId === event.pointerId) {
@@ -538,12 +795,8 @@ export class SkyViewControls extends THREE.EventDispatcher {
             this.pinch = null;
             const [id, remaining] = this.pointers.entries().next().value ?? [];
             if (remaining) {
-                this.grab = {
-                    pointerId: id,
-                    local: this.localDirectionUnder(remaining.x, remaining.y, new THREE.Vector3()),
-                    x: remaining.x,
-                    y: remaining.y
-                };
+                this.grab = this.hold(remaining.x, remaining.y);
+                this.grab.pointerId = id;
                 this.samples.length = 0;
                 return;
             }
@@ -575,9 +828,9 @@ export class SkyViewControls extends THREE.EventDispatcher {
         }
     }
 
-    // Stop coasting and zooming (but not an animation)
+    // Stop coasting and zooming (but not an animation, or the levelling)
     stopMotion() {
-        this.velocity.azimuth = this.velocity.altitude = 0;
+        this.velocity.set(0, 0, 0);
         this.targetFov = this.fov;
         this.zoomAnchor = null;
     }
@@ -594,13 +847,9 @@ export class SkyViewControls extends THREE.EventDispatcher {
     startPinch() {
         const { spread, x, y } = this.fingers();
         this.grab = null;
-        this.pinch = {
-            spread,
-            tanHalfFov: Math.tan(this.fov * DEG / 2),
-            local: this.localDirectionUnder(x, y, new THREE.Vector3()),
-            x,
-            y
-        };
+        this.pinch = this.hold(x, y);
+        this.pinch.spread = spread;
+        this.pinch.tanHalfFov = Math.tan(this.fov * DEG / 2);
     }
 
     // The sky between the fingers stretches with them: the tangent of the half field of view
@@ -610,22 +859,23 @@ export class SkyViewControls extends THREE.EventDispatcher {
         const pinch = this.pinch;
         const { spread, x, y } = this.fingers();
         const tanHalf = pinch.tanHalfFov * pinch.spread / spread;
-        const previousFov = this.fov;
         this.setFov(2 * Math.atan(tanHalf) / DEG);
         this.targetFov = this.fov;
-        this.follow(pinch, x, y, Math.abs(this.fov - previousFov));
+        this.follow(pinch, x, y);
         this.applyOrientation();
     }
 
     recordSample() {
         const now = performance.now();
-        this.samples.push({ time: now, azimuth: this.azimuth, altitude: this.altitude });
+        this.samples.push({ time: now, orientation: this.orientation.clone() });
         while (this.samples.length > 2 && now - this.samples[0].time > VELOCITY_WINDOW_MS) {
             this.samples.shift();
         }
     }
 
-    // How fast the view was turning over the last moment of the drag, to coast on at
+    // How fast the view was turning over the last moment of the drag, and about what axis, to
+    // coast on at. Low down, where a drag across turns the view about the zenith, so does the
+    // coasting; near the zenith it carries straight on, over the top if that is the way.
     startInertia() {
         const samples = this.samples;
         const now = performance.now();
@@ -634,23 +884,28 @@ export class SkyViewControls extends THREE.EventDispatcher {
         const last = samples[samples.length - 1];
         const seconds = (last.time - first.time) / 1000;
         if (seconds <= 0) return;
-        let vAzimuth = azimuthDelta(first.azimuth, last.azimuth) / seconds;
-        let vAltitude = (last.altitude - first.altitude) / seconds;
-        const speed = this.angularSpeed(vAzimuth, vAltitude);
+        // the turn from the first to the last, in the local frame: last * first^-1
+        _turn.copy(first.orientation).invert().premultiply(last.orientation);
+        if (_turn.w < 0) _turn.set(-_turn.x, -_turn.y, -_turn.z, -_turn.w);
+        const sine = Math.hypot(_turn.x, _turn.y, _turn.z);
+        if (sine < 1e-12) return;
+        const rate = 2 * Math.atan2(sine, _turn.w) / seconds;
+        const v = this.velocity.set(_turn.x, _turn.y, _turn.z).multiplyScalar(rate / sine);
+        const speed = this.viewSpeed(v);
         const max = MAX_INERTIA_SPEED * this.fov;
         if (speed > max) {
-            vAzimuth *= max / speed;
-            vAltitude *= max / speed;
+            v.multiplyScalar(max / speed);
         }
-        if (Math.min(speed, max) < MIN_INERTIA_SPEED * this.fov) return;
-        this.velocity.azimuth = vAzimuth;
-        this.velocity.altitude = vAltitude;
+        if (Math.min(speed, max) < MIN_INERTIA_SPEED * this.fov) {
+            v.set(0, 0, 0);
+        }
     }
 
-    // How fast (degrees of sky per second) the middle of the view moves when turning by these
-    // rates: near the zenith a lot of azimuth is a short way on the sky
-    angularSpeed(vAzimuth, vAltitude) {
-        return Math.hypot(vAzimuth * Math.cos(this.altitude * DEG), vAltitude);
+    // How fast (degrees of sky per second) the middle of the view moves when the view turns at
+    // a rate (radians per second about an axis in the local frame): near the zenith a fast turn
+    // about it takes the middle of the view a short way on the sky
+    viewSpeed(velocity) {
+        return _direction.copy(FORWARD).applyQuaternion(this.orientation).cross(velocity).length() / DEG;
     }
 
     // ---- Wheel and keyboard ---------------------------------------------------------------
@@ -661,16 +916,12 @@ export class SkyViewControls extends THREE.EventDispatcher {
         const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
         const delta = THREE.MathUtils.clamp(event.deltaY * scale, -400, 400);
         this.animation = null;
-        this.velocity.azimuth = this.velocity.altitude = 0;
+        this.velocity.set(0, 0, 0);
         this.targetFov = THREE.MathUtils.clamp(this.targetFov * Math.exp(delta * WHEEL_ZOOM_PER_PIXEL),
             MIN_FOV, MAX_FOV);
         // zoom about the point under the cursor, as it is when the wheel turns
         this.rect = this.domElement.getBoundingClientRect();
-        this.zoomAnchor = {
-            x: event.clientX,
-            y: event.clientY,
-            local: this.localDirectionUnder(event.clientX, event.clientY, new THREE.Vector3())
-        };
+        this.zoomAnchor = this.hold(event.clientX, event.clientY);
     }
 
     onKeyDown(event) {
@@ -679,7 +930,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
         if (!(key in PAN_KEYS) && !ZOOM_IN_KEYS.has(key) && !ZOOM_OUT_KEYS.has(key)) return;
         event.preventDefault();
         this.animation = null;
-        this.velocity.azimuth = this.velocity.altitude = 0;
+        this.velocity.set(0, 0, 0);
         this.keys.add(key);
     }
 

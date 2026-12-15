@@ -88,6 +88,34 @@ test('zoomed in, or with the clock sped up, the rate is the full one', () => {
     assert.equal(satelliteUpdateRate(1, 30, 70, 1.5, 0), MIN_RATE);
 });
 
+test('a view rolled onto its side is the level view of the screen turned on its side', () => {
+    // a tall, narrow view, as in the test of the zenith above
+    const view = { aspect: 0.3, height: 1000, fov: 40 };
+    // the same picture seen with the screen turned a quarter turn: as wide as that one is tall
+    const tanX = Math.tan(20 * DEG) * 0.3;
+    const turned = { aspect: 1 / 0.3, height: 300, fov: 2 * Math.atan(tanX) / DEG };
+    for (let altitude = -5; altitude <= 90; altitude += 2.5) {
+        const level = fastest(altitude, view);
+        for (const roll of [90, -90]) {
+            const rolled = fastestOnScreen(altitude, turned.fov, turned.aspect, turned.height, roll);
+            assert.ok(Math.abs(rolled / level - 1) < 1e-9, `${rolled} for ${level} at ${altitude}`);
+        }
+        // upside down is as fast as the right way up
+        assert.ok(Math.abs(fastestOnScreen(altitude, view.fov, view.aspect, view.height, 180) / level - 1) < 1e-9);
+    }
+    // so the zenith counts in a view on its side when it is off to the side of the screen: here
+    // it is 15 degrees from the middle, past the top of the level view and not of the other
+    const pixelsPerRadian = 300 / (2 * tanX);
+    const overhead = 8 / 300 * pixelsPerRadian * (1 + Math.tan(15 * DEG) ** 2);
+    assert.ok(fastestOnScreen(75, turned.fov, turned.aspect, turned.height, 90) >= overhead * (1 - 1e-9));
+    assert.ok(fastestOnScreen(75, turned.fov, turned.aspect, turned.height, 0) < overhead);
+    // and the rate follows the roll
+    assert.equal(satelliteUpdateRate(1, 75, turned.fov, turned.aspect, turned.height, 90),
+        satelliteUpdateRate(1, 75, view.fov, view.aspect, view.height));
+    assert.equal(satelliteUpdateRate(1, 75, view.fov, view.aspect, view.height, 0),
+        satelliteUpdateRate(1, 75, view.fov, view.aspect, view.height));
+});
+
 test('a worker leaves two thirds of its time free, however slow the device', () => {
     // fast enough: the interval the page asked for
     assert.equal(pacedInterval(60, 0), 1000 / 60);
