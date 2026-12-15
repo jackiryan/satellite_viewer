@@ -217,6 +217,7 @@ void main() {
     // the waves
     float sea = 0.0;
     float grazing = 0.0;
+    float seaRange = range;
     if (seaInView > 0.5) {
         // (the picture's pixels to a pixel of the screen, across and down, from the angle
         // each takes in: not from the change in what was read, which is undefined next to
@@ -224,7 +225,12 @@ void main() {
         float perRadian = max(surfaceSize.x / 6.283185307179586, surfaceSize.y * surfaceRows.y * surfaceRows.z / sqrt(1.0 + below * below));
         sea = seaShare(pictureAt(terrainWater, surfaceAt, surfaceSize, surfaceSize.y, 0.0).r, pixelAngle * perRadian);
         if (sea > 0.0) {
-            range = mix(range, seaDistance(mu, grazing), sea);
+            seaRange = seaDistance(mu, grazing);
+#ifdef SEA_SHAPED
+            // (and on the waves themselves, where they stand up out of it)
+            seaRange = seaSurfaceRange(mu, vec2(east, north), seaRange, grazing, pixelAngle);
+#endif
+            range = mix(range, seaRange, sea);
         }
     }
 
@@ -261,7 +267,7 @@ void main() {
         if (daylight > 0.5 && muSun > -SUN_RADIUS) {
             direct = sunlight * (smoothstep(-SUN_RADIUS, SUN_RADIUS, muSun) * sunReaches(range, turns, row, muSun));
         }
-        color = mix(color, seaLight(dir, vec2(east, north), range, grazing, pixelAngle, up, muSun, direct, skylight), sea);
+        color = mix(color, seaLight(dir, vec2(east, north), seaRange, grazing, pixelAngle, up, muSun, direct, skylight), sea);
     }
 
     // The air between the land and the eye, as skyFromGround() adds up the air to the top of

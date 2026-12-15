@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    SEA, WAVE_LOOP, WAVE_COUNT, WAVE_COUNT_MOBILE, CREST_SLOPE, seaWaves, seaTime, moonPhaseLight
+    SEA, WAVE_LOOP, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CREST_SLOPE, seaWaves, seaTime, moonPhaseLight
 } from '../src/sea.js';
 
 const TWO_PI = 2 * Math.PI;
@@ -26,6 +26,31 @@ test('the shape of a wave has the mean square slope the shader takes it to have'
         sum += (Math.exp(Math.sin(x) - 1) * Math.cos(x)) ** 2;
     }
     assert.ok(Math.abs(sum / steps - CREST_SLOPE) < 1e-5);
+});
+
+test('the shader takes the mean of a wave off its height, and knows how high and low it goes', () => {
+    // CREST_MEAN in shaders/skyview/sea.glsl, and the trough of exp(sin(x) - 1), e^-2, which
+    // sets how deep the line of sight is followed down
+    const steps = 100000;
+    let sum = 0;
+    let lowest = Infinity;
+    for (let i = 0; i < steps; i++) {
+        const value = Math.exp(Math.sin(TWO_PI * (i + 0.5) / steps) - 1);
+        sum += value;
+        lowest = Math.min(lowest, value);
+    }
+    assert.ok(Math.abs(sum / steps - 0.46576) < 1e-5);
+    assert.ok(Math.abs(lowest - 0.13534) < 1e-5);
+});
+
+test('the waves raised into shapes are the tall ones, and fewer than all of them', () => {
+    assert.ok(SHAPED_WAVE_COUNT > 0 && SHAPED_WAVE_COUNT < WAVE_COUNT);
+    const waves = list(seaWaves(WAVE_COUNT));
+    // each of the rest is under 10 cm crest to trough
+    waves.slice(SHAPED_WAVE_COUNT).forEach((wave) =>
+        assert.ok(wave.height * (1 - Math.exp(-2)) < 0.1, `${wave.height} m`));
+    // and the tallest of the shapes is a calm sea's, under a meter crest to trough
+    assert.ok(waves[0].height * (1 - Math.exp(-2)) < 1);
 });
 
 test('the waves run from the longest to the shortest, all as steep as each other', () => {
@@ -81,12 +106,14 @@ test('the waves travel about the heading, the two of a pair crossing at a shallo
     const bearing = (wave) => Math.atan2(wave.east, wave.north) * 180 / Math.PI;
     const off = (a, b) => Math.abs(((a - b + 540) % 360) - 180);
     for (let i = 0; i < waves.length; i++) {
-        assert.ok(off(bearing(waves[i]), 250) <= 70 + 20, `wave ${i} heads ${bearing(waves[i])}`);
+        assert.ok(off(bearing(waves[i]), 250) <= 70 + 30, `wave ${i} heads ${bearing(waves[i])}`);
     }
     for (let i = 0; i < waves.length; i += 2) {
         const crossing = off(bearing(waves[i]), bearing(waves[i + 1]));
-        assert.ok(crossing >= 20 && crossing <= 40, `pair ${i / 2} crosses at ${crossing}`);
-        assert.ok(Math.abs(waves[i + 1].length / waves[i].length - 0.93) < 1e-6);
+        assert.ok(crossing >= 24 && crossing <= 60, `pair ${i / 2} crosses at ${crossing}`);
+        // a little apart in length: not so close that the two make a regular net
+        const ratio = waves[i + 1].length / waves[i].length;
+        assert.ok(ratio >= 0.78 && ratio <= 0.88, `pair ${i / 2} lengths ${ratio}`);
     }
     // a different heading turns them all
     const turned = list(seaWaves(WAVE_COUNT, { heading: 340, spread: 70 }));

@@ -7,7 +7,9 @@
  *
  * The waves are a handful of trains of crests, each travelling its own way at the speed deep
  * water gives a wave of its length (longer waves run faster). Only their slopes are used, to
- * tilt the surface that the light comes off: the sea is not raised into shapes. Their lengths
+ * tilt the surface that the light comes off, except where the device can afford to raise the
+ * longest of them (SHAPED_WAVE_COUNT) into shapes, which the eye then sees standing up out of
+ * the water, hiding the troughs behind them (shaders/skyview/sea.glsl). Their lengths
  * are spread evenly over the octaves between the longest and the shortest, and every wave is
  * as steep as every other, which is roughly how a real sea shares out its roughness: so the
  * long ones are tall and slow, and the short ones a ripple. A wave's height along its way is
@@ -47,6 +49,10 @@ export const SEA = {
     // everything a dark northern sea. It shows most looking steeply down; toward the horizon
     // the sea is the mirror of the sky.
     color: [0.001, 0.009, 0.028],
+    // The color of the light of a low Sun shining through the thin tops of the waves, as a
+    // share of the sunlight, where the waves are drawn as shapes (not on phones and Safari):
+    // the glow of green-blue in a crest seen against the Sun. 0 turns it off.
+    crestColor: [0.003, 0.03, 0.026],
     // How bright the full Moon's path on the water is: the full Moon's light against the
     // Sun's. (The true figure is about 0.0000025. The night's exposure is fixed, so this is
     // set by eye, like the glow of the night sky in skyDome.js.)
@@ -56,9 +62,14 @@ export const SEA = {
 // The waves repeat after this long (s)
 export const WAVE_LOOP = 600;
 
-// How many waves the shader adds up, on most devices and on phones (skyDome.js)
-export const WAVE_COUNT = 16;
+// How many waves the shader adds up, on most devices and on phones (skyDome.js). Each is a
+// few instructions once a pixel; the cost of the sea on capable devices is mostly in raising
+// the first SHAPED_WAVE_COUNT of them into shapes.
+export const WAVE_COUNT = 32;
 export const WAVE_COUNT_MOBILE = 12;
+// How many of those, the longest, raise the sea into shapes, where the waves are drawn as
+// shapes (all but phones and Safari): the rest are a few centimeters high at most
+export const SHAPED_WAVE_COUNT = 8;
 
 // The acceleration of gravity (m/s2), which sets how fast waves run
 const GRAVITY = 9.81;
@@ -88,7 +99,8 @@ function scatter(i) {
  *
  * The waves go in pairs of nearly one length that cross at a shallow angle. Two such trains
  * together make crests of a few wavelengths' length that come and go, as the crests of real
- * waves do, where one train alone is straight lines to the horizon. */
+ * waves do, where one train alone is straight lines to the horizon. The more of them there
+ * are, the less the pattern they make together repeats: 32 make a sea, 12 still show a net. */
 export function seaWaves(count, {
     longestWave = SEA.longestWave, shortestWave = SEA.shortestWave, roughness = SEA.roughness,
     heading = SEA.heading, spread = SEA.spread, speed = SEA.speed
@@ -102,16 +114,17 @@ export function seaWaves(count, {
         const pair = Math.floor(i / 2);
         const second = i % 2 === 1;
         // lengths evenly spread over the octaves from the longest to the shortest, those in
-        // between nudged so that no two are a simple multiple of each other, and the two of
-        // a pair a little apart
+        // between nudged so that no two are a simple multiple of each other, and the second
+        // of a pair an eighth to a fifth shorter than the first (two trains of one length
+        // crossing make a regular net of diamonds over the whole sea)
         const nudge = pair === 0 || pair === pairs - 1 ? 0 : 0.5 * (scatter(pair) - 0.5);
         const along = pairs > 1 ? (pair + nudge) / (pairs - 1) : 0;
-        const length = longestWave * (shortestWave / longestWave) ** along * (second ? 0.93 : 1);
+        const length = longestWave * (shortestWave / longestWave) ** along * (second ? 0.78 + 0.1 * scatter(pair + 3 * pairs) : 1);
         const number = 2 * Math.PI / length;
         // the pairs to one side of the heading and the other in turn, the short ones further;
-        // the two of a pair cross at 20 to 40 degrees
+        // the two of a pair cross at 24 to 60 degrees
         const side = (pair % 2 === 0 ? 1 : -1) * scatter(pair + pairs);
-        const crossing = (10 + 10 * scatter(pair + 2 * pairs)) * (second ? 1 : -1);
+        const crossing = (12 + 18 * scatter(pair + 2 * pairs)) * (second ? 1 : -1);
         const direction = (heading + spread * side * (0.3 + 0.7 * along) + crossing) * Math.PI / 180;
         // deep water: frequency^2 = gravity * wave number
         const turns = Math.sqrt(GRAVITY * number) * speed * WAVE_LOOP / (2 * Math.PI);

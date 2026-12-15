@@ -25,6 +25,14 @@
  * blur of the mirror instead. So far water is smooth, with a broad sheen, rather than a crawl
  * of waves too fine to draw.
  *
+ * On devices that can afford it (SEA_SHAPED, which skyDome.js sets on all but phones and
+ * Safari), the longest of the waves also raise the surface into shapes. The line of sight is
+ * followed down onto the surface they make (seaSurfaceRange): so the crests stand up from the
+ * water, hide the troughs behind them, and pass in front of one another as they run, and the
+ * water is read where the line of sight really meets it. Light that the low Sun sends through
+ * the thin tops of those waves shows as a glow of the water's own color in the crests (seaLight).
+ * On the rest the surface stays level and only its tilt is drawn, as above.
+ *
  * The air between the water and the eye, and the shadows of the land on it, are the ground's:
  * the sea is handed its light and handed back to be seen through the same haze as the land.
  */
@@ -40,6 +48,7 @@ uniform vec4 seaWaves[SEA_WAVES]; // the waves: wave vector east and north (radi
 uniform float seaTime;            // seconds on the wall clock, within the time the waves repeat in
 uniform vec3 seaColor;            // the share of the daylight on the sea that comes back up out of it
 uniform float seaRipples;         // the mean square slope of the ripples too small to draw
+uniform vec3 seaCrestColor;       // the light of the low Sun through the tops of the waves, against the sunlight (SEA_SHAPED)
 uniform vec3 moonDirection;       // unit vector toward the Moon
 uniform float moonlight;          // the Moon's light on the sea against the Sun's, 0 while it is down (skyDome.js)
 
@@ -57,6 +66,30 @@ const float CREST_SLOPE = 0.1076;
 const float WAVE_DRAG = 1.5;
 // The share of light that water mirrors when it falls square on
 const float WATER_MIRROR = 0.02;
+// The mean of exp(sin(phase) - 1) over a wave, I0(1) / e, I0 being the modified Bessel
+// function: taken off each wave's height so the sea's mean level stays at sea level
+const float CREST_MEAN = 0.46576;
+// Meters to a scene unit
+const float SEA_METERS = 6371000.0;
+
+#ifdef SEA_SHAPED
+// How many of the waves, the longest, raise the surface (the shorter ones are a few
+// centimeters high at most, and only tilt it)
+#ifndef SEA_SHAPED_WAVES
+#define SEA_SHAPED_WAVES 8
+#endif
+// Steps down through the layer of water the waves stand in, and steps to close in on the
+// surface once a step has gone under it
+#ifndef SEA_MARCH_STEPS
+#define SEA_MARCH_STEPS 12
+#endif
+#ifndef SEA_REFINE_STEPS
+#define SEA_REFINE_STEPS 4
+#endif
+// The waves are followed onto only where they stand at least this much of a pixel high on
+// the screen; beyond, the line of sight meets the level sea, as on phones
+const float SEA_SHAPE_PIXELS = 0.25;
+#endif
 
 // How much of a pixel is sea, from the land's picture read there (`water`, 0 to 1) and how
 // many of the picture's pixels a pixel of the screen takes in (`spread`). The picture is far
@@ -75,6 +108,106 @@ float seaDistance(float mu, out float grazing) {
     grazing = sqrt(max(mu * mu - 2.0 * eyeHeight * (1.0 - mu * mu) / radius, 0.0));
     return min(2.0 * eyeHeight / max(grazing - mu, 1e-9), 2.0 * sqrt(2.0 * eyeHeight * radius));
 }
+
+// How much a wave of this wave vector keeps of its height, averaged over the footprint of a
+// pixel `across` wide and `along` long (m), along the way `ahead` (see seaLight)
+float waveKeep(vec2 wave, vec2 ahead, float along, float across) {
+    float turnAlong = dot(wave, ahead) * along;
+    float turnAcross = (wave.x * ahead.y - wave.y * ahead.x) * across;
+    return exp(-0.5 * (turnAlong * turnAlong + turnAcross * turnAcross));
+}
+
+#ifdef SEA_SHAPED
+// The line of sight's range (scene units) once it has fallen `drop` (scene units) below the
+// eye, on the curve the sea is on (as seaDistance): the furthest it reaches if it never does
+float seaReach(float mu, float drop) {
+    float radius = earthRadius * SEA_REFRACTION;
+    float grazing = sqrt(max(mu * mu - 2.0 * drop * (1.0 - mu * mu) / radius, 0.0));
+    return min(2.0 * drop / max(grazing - mu, 1e-9), 2.0 * sqrt(2.0 * drop * radius));
+}
+
+// The height (m) of the surface the longest waves make, `range` (scene units) along the line
+// of sight: each wave carried along by the longer ones, as in seaLight, whose sum this is the
+// first part of. `heights` are the waves' heights as drawn about there, each flattened by the
+// footprint of a pixel (seaSurfaceRange).
+float seaHeight(vec2 heading, float range, float heights[SEA_SHAPED_WAVES]) {
+    vec2 place = range * (SEA_METERS / earthRadius) * heading;
+    float height = 0.0;
+    for (int i = 0; i < SEA_SHAPED_WAVES; i++) {
+        vec4 wave = seaWaves[i];
+        float phase = dot(wave.xy, place) - wave.z * seaTime;
+        float crest = exp(sin(phase) - 1.0);
+        height += heights[i] * (crest - CREST_MEAN);
+        place -= wave.xy * (WAVE_DRAG * heights[i] * crest * cos(phase) / dot(wave.xy, wave.xy));
+    }
+    return height;
+}
+
+/* Where the line of sight meets the waves (its range, scene units), for one that meets the
+ * level sea at flatRange. mu, heading, grazing and pixelAngle are as seaLight has them.
+ *
+ * The waves stand in a layer from the highest their crests can reach down to the lowest of
+ * their troughs. The line of sight is followed down through that layer in even steps of
+ * height (so a step is short looking down and long looking out, as the waves it passes over
+ * are drawn smaller), and where a step has gone under the surface, the two ends of it are
+ * closed in on. A crest thinner than a step can be stepped over, but by then it is only a few
+ * pixels high. Where even the longest waves are flattened, or stand less than a fraction of a
+ * pixel high on the screen, the level sea is met, as without SEA_SHAPED. */
+float seaSurfaceRange(float mu, vec2 heading, float flatRange, float grazing, float pixelAngle) {
+    vec2 ahead = heading / max(length(heading), 1e-6);
+    float meters = flatRange * (SEA_METERS / earthRadius);
+    float across = WAVE_FILTER * meters * pixelAngle;
+    float along = across / max(grazing, 1e-4);
+    // the highest and lowest the waves reach, and how tall they stand at the level sea
+    // (each wave flattened as it is at the level sea: the line of sight meets the waves near
+    // there, and how much is kept changes little over the few steps between)
+    float heights[SEA_SHAPED_WAVES];
+    float top = 0.0;
+    float bottom = 0.0;
+    float shown = 0.0;
+    for (int i = 0; i < SEA_SHAPED_WAVES; i++) {
+        vec4 wave = seaWaves[i];
+        heights[i] = wave.w * waveKeep(wave.xy, ahead, along, across);
+        top += heights[i] * (1.0 - CREST_MEAN);
+        bottom += heights[i] * (CREST_MEAN - 0.13534);
+        shown += heights[i];
+    }
+    if (shown < SEA_SHAPE_PIXELS * pixelAngle * meters) {
+        return flatRange;
+    }
+    float toScene = earthRadius / SEA_METERS;
+    float eye = eyeHeight * (SEA_METERS / earthRadius);
+    float near = seaReach(mu, max(eye - top, 0.01) * toScene);
+    float far = seaReach(mu, (eye + bottom) * toScene);
+    if (far <= near) {
+        return flatRange;
+    }
+    // how far the line of sight is above the waves, at a step down to height z (m)
+    float before = near;
+    for (int i = 1; i <= SEA_MARCH_STEPS; i++) {
+        float z = top - (top + bottom) * float(i) / float(SEA_MARCH_STEPS);
+        float range = i == SEA_MARCH_STEPS ? far : seaReach(mu, (eye - z) * toScene);
+        if (z - seaHeight(heading, range, heights) <= 0.0) {
+            // under the surface: close in on it between the last step and this one
+            float lo = before;
+            float hi = range;
+            for (int j = 0; j < SEA_REFINE_STEPS; j++) {
+                float mid = 0.5 * (lo + hi);
+                float meet = mu * mid + mid * mid * (1.0 - mu * mu) / (2.0 * earthRadius * SEA_REFRACTION);
+                if (eye + meet * (SEA_METERS / earthRadius) - seaHeight(heading, mid, heights) <= 0.0) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            return 0.5 * (lo + hi);
+        }
+        before = range;
+    }
+    // (only a line of sight that passes over the sea's horizon before it gets that low)
+    return flatRange;
+}
+#endif
 
 // The light of a small source (the Sun, the Moon) toward toLight that the sea sends along
 // dir, as a multiple of what a white surface square to the source would: the share of the
@@ -104,7 +237,7 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     // Where the line of sight meets the water, in meters east and north of the observer, and
     // the footprint of a pixel there: across the line of sight, and along it, where it is
     // stretched by the glancing angle
-    float meters = range * (6371000.0 / earthRadius);
+    float meters = range * (SEA_METERS / earthRadius);
     vec2 ahead = heading / max(length(heading), 1e-6);
     vec2 place = meters * heading;
     float across = WAVE_FILTER * meters * pixelAngle;
@@ -114,16 +247,27 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     // of those that don't. A wave averaged over a pixel (a Gaussian this wide) keeps about
     // exp(-phase^2 / 2) of its height, where `phase` is how far it turns across the pixel.
     // The waves come longest first, and each moves the place the shorter ones are read at.
+    // (and, where the waves are shapes, the height of the water, which is what the light
+    // through the crests goes by, against the highest the crests reach)
     vec2 slope = vec2(0.0);
     float rough = seaRipples;
+#ifdef SEA_SHAPED
+    float height = 0.0;
+    float highest = 0.0;
+#endif
     for (int i = 0; i < SEA_WAVES; i++) {
         vec4 wave = seaWaves[i];
-        float turnAlong = dot(wave.xy, ahead) * along;
-        float turnAcross = (wave.x * ahead.y - wave.y * ahead.x) * across;
-        float keep = exp(-0.5 * (turnAlong * turnAlong + turnAcross * turnAcross));
+        float keep = waveKeep(wave.xy, ahead, along, across);
         float phase = dot(wave.xy, place) - wave.z * seaTime;
         // the height is exp(sin(phase) - 1): this is its slope along the wave
-        float steep = wave.w * keep * exp(sin(phase) - 1.0) * cos(phase);
+        float crest = exp(sin(phase) - 1.0);
+        float steep = wave.w * keep * crest * cos(phase);
+#ifdef SEA_SHAPED
+        if (i < SEA_SHAPED_WAVES) {
+            height += wave.w * keep * (crest - CREST_MEAN);
+            highest += wave.w * (1.0 - CREST_MEAN);
+        }
+#endif
         slope += wave.xy * steep;
         float number2 = dot(wave.xy, wave.xy);
         place -= wave.xy * (WAVE_DRAG * steep / number2);
@@ -157,6 +301,17 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
         vec3 through;
         light = mirror * skyFromGround(observerUp * earthRadius, toSky, through)
               + (1.0 - mirror) * seaColor * sunColor * (skylight + sunlight * max(muSun, 0.0));
+#ifdef SEA_SHAPED
+        // The low Sun's light through the thin tops of the waves between it and the eye: the
+        // water's own color, lit from behind, in the upper part of each crest, most looking
+        // toward the Sun, and gone as the Sun climbs and its light goes down into the sea
+        // instead of across it
+        float tops = smoothstep(0.3, 0.9, height / max(highest, 1e-4));
+        float behind = 0.5 + 0.5 * dot(dir, sunDirection);
+        float lowSun = 1.0 - smoothstep(0.1, 0.6, max(muSun, 0.0));
+        behind *= behind;
+        light += (1.0 - mirror) * seaCrestColor * sunColor * sunlight * (tops * behind * behind * lowSun);
+#endif
     }
     // with the glow of the night sky, mirrored like the rest, which is all there is at night
     vec3 shown = skyHighlights((light + mirror * nightSky) * skyExposure);

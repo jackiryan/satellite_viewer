@@ -36,7 +36,7 @@ import { EYE_HEIGHT } from './terrainHorizon.js';
 import { ROW_SPREAD, NEAREST, FARTHEST, SHADOW_SECTORS, panoramaRowScale } from './terrainPanorama.js';
 import { mobileAndSafariCheck } from './device.js';
 import { prefersReducedMotion } from './motion.js';
-import { SEA, WAVE_COUNT, WAVE_COUNT_MOBILE, seaWaves, seaTime, moonPhaseLight } from './sea.js';
+import { SEA, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, seaWaves, seaTime, moonPhaseLight } from './sea.js';
 import skyDomeVertexShader from './shaders/skyview/skyDomeVertex.glsl';
 import skyDomeFragmentShader from './shaders/skyview/skyDomeFragment.glsl';
 import groundFragmentShader from './shaders/skyview/groundFragment.glsl';
@@ -268,6 +268,7 @@ export class SkyDome {
                 seaTime: new THREE.Uniform(STILL_SEA_TIME),
                 seaColor: new THREE.Uniform(new THREE.Vector3(...SEA.color)),
                 seaRipples: new THREE.Uniform(SEA.ripples),
+                seaCrestColor: new THREE.Uniform(new THREE.Vector3(...SEA.crestColor)),
                 moonDirection: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
                 moonlight: new THREE.Uniform(0)
             },
@@ -285,7 +286,8 @@ export class SkyDome {
         this.ground.frustumCulled = false;
         this.ground.renderOrder = 100;
 
-        this.groundMaterial.defines = { SEA_WAVES: waveCount };
+        // the longest waves raise the sea into shapes, except on phones and Safari (sea.glsl)
+        this.groundMaterial.defines = { SEA_WAVES: waveCount, SEA_SHAPED: '', SEA_SHAPED_WAVES: SHAPED_WAVE_COUNT };
         if (mobile) {
             // fewer samples along each view ray on phones (as earth.js does for the globe)
             this.skyMaterial.defines = { SKY_SAMPLES: 10 };
