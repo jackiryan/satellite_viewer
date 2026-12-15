@@ -325,13 +325,13 @@ float seaHidden(float cosTheta, float rough) {
 //
 // The shadows are cast by all the sea's slopes (`slopes`, its whole mean square slope): no
 // wave is drawn standing between the water and the Sun, the longest included. What hides
-// the water from the eye is only the waves too small to draw (`rough`), since the line of
-// sight already stops on the ones that are. Out toward the horizon the faces are seen ever
-// more edge on, and the share of them hidden grows as fast: the two cancel, and the glitter
-// there is as bright as the water mirrors, which is brightest of all just under the Sun.
+// the water from the eye is every wave the line of sight doesn't stop on (`masking`): all
+// but the ones raised into shapes, where they are. Out toward the horizon the faces are seen
+// ever more edge on, and the share of them hidden grows as fast: the two cancel, and the
+// glitter there is as bright as the water mirrors, which is brightest of all under the Sun.
 // (Off a face drawn turned from the eye, which the waves' filtering can leave, the glitter
 // goes by the level sea's angle to the eye, and so stays as the faces about it have it.)
-float seaGlint(vec3 dir, vec3 toLight, vec3 normal, vec3 up, float rough, float slopes) {
+float seaGlint(vec3 dir, vec3 toLight, vec3 normal, vec3 up, float rough, float masking, float slopes) {
     vec3 halfway = normalize(toLight - dir);
     float turned = dot(normal, halfway);
     if (turned <= 0.0) {
@@ -341,7 +341,7 @@ float seaGlint(vec3 dir, vec3 toLight, vec3 normal, vec3 up, float rough, float 
     float faces = exp((turned2 - 1.0) / (turned2 * rough)) / (rough * turned2 * turned2);
     float mirror = waterMirror(dot(-dir, halfway));
     float level = max(dot(up, -dir), 1e-4);
-    float shown = 1.0 / (1.0 + seaHidden(dot(up, toLight), slopes) + seaHidden(level, rough));
+    float shown = 1.0 / (1.0 + seaHidden(dot(up, toLight), slopes) + seaHidden(level, masking));
     return mirror * faces * shown / (4.0 * max(dot(normal, -dir), level));
 }
 
@@ -375,10 +375,13 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     // (and, where the waves are shapes, the height of the water, which is what the light
     // through the crests goes by, against the highest the crests reach)
     // (and the mean square slope of all of them, drawn or not, which is what shades the water
-    // from the Sun: see seaGlint)
+    // from the Sun; and of those the line of sight doesn't stop on, which hide the water from
+    // the eye: all but the waves raised into shapes, where they are, which stand in its way
+    // themselves. See seaGlint, and `seen` below.)
     vec2 slope = vec2(0.0);
     float rough = seaRipples;
     float slopes = seaRipples;
+    float masking = seaRipples;
 #ifdef SEA_RIPPLE_OCTAVES
     // (the ripples are read where the waves start, not carried along by them: carried, they
     // bunch up on the crests far finer than a pixel and show as streaks along them)
@@ -408,6 +411,12 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
         float waveSlope = CREST_SLOPE * number2 * wave.w * wave.w;
         rough += waveSlope * (1.0 - keep * keep);
         slopes += waveSlope;
+#ifdef SEA_SHAPED
+        // (of a wave raised into shapes, only the part faded out, too small to stand up)
+        masking += i < SEA_SHAPED_WAVES ? waveSlope * (1.0 - keep * keep) : waveSlope;
+#else
+        masking += waveSlope;
+#endif
     }
 #ifdef SEA_RIPPLE_OCTAVES
     // The bend tilts the waves as well as moving them: the slope of a wave read at place +
@@ -425,6 +434,7 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
         float octaveSlope = RIPPLE_SLOPE * dot(axis, axis) * octave.w * octave.w;
         rough += octaveSlope * (1.0 - keep * keep);
         slopes += octaveSlope;
+        masking += octaveSlope;
         if (keep > 0.01) {
             // (each octave on its own part of the pattern)
             vec3 ripple = rippleNoise(vec2(dot(axis, ripplePlace) + octave.z, dot(side, ripplePlace)) + 131.0 * float(o));
@@ -436,9 +446,13 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
 
     // Of faces leaning every way, the eye sees most of those turned toward it, the more so
     // the lower it looks: at the horizon the sea is all near faces of waves. `seen` is the
-    // lean of the faces seen, on average, which is what the sky is mirrored in.
+    // lean of the faces seen, on average, which is what the sky is mirrored in. That goes for
+    // the waves drawn as well as those too small to: drawn on the level sea, the far side of
+    // a wave shows where the wave in front would hide it, and mirrors the low sky over the
+    // horizon, which is brighter and, at sunset, warmer than what the near sides do. (The
+    // waves raised into shapes hide what is behind them themselves.)
     vec3 toward = -(ahead.x * observerEast + ahead.y * observerNorth);
-    float lean = 0.5 * rough / (max(dot(-dir, normal), 0.0) + 0.8 * sqrt(0.5 * rough));
+    float lean = 0.5 * masking / (max(dot(-dir, normal), 0.0) + 0.8 * sqrt(0.5 * masking));
     vec3 seen = normalize(normal + lean * toward);
     float cosView = max(dot(-dir, seen), 0.05);
     float mirror = waterMirror(cosView);
@@ -479,13 +493,13 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     // sky (skyDomeFragment.glsl), so a low Sun's path keeps its color
     vec3 glitter = vec3(0.0);
     if (sunlight != vec3(0.0)) {
-        glitter = sunlight * sunColor * seaGlint(dir, sunDirection, normal, up, rough, slopes);
+        glitter = sunlight * sunColor * seaGlint(dir, sunDirection, normal, up, rough, masking, slopes);
     }
     if (moonlight > 0.0) {
         float muMoon = dot(moonDirection, up);
         if (muMoon > 0.0) {
             glitter += moonlight * exp(-extinction(airColumnsAt(0.0, muMoon)))
-                     * seaGlint(dir, moonDirection, normal, up, rough, slopes);
+                     * seaGlint(dir, moonDirection, normal, up, rough, masking, slopes);
         }
     }
     return addHighlight(shown, glitter * skyExposure);
