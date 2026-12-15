@@ -11,6 +11,7 @@ import atmosphereVertexShader from './shaders/atmosphere/atmosphereVertex.glsl';
 import atmosphereFragmentShader from './shaders/atmosphere/atmosphereFragment.glsl';
 import { atmosphereShape, createAirColumnTable } from './atmosphereTable.js';
 import { isMobile, mobileAndSafariCheck } from './device.js';
+import { canStreamTextures, streamTexture } from './textureStream.js';
 
 // Samples along each line of sight through the air in front of the globe (scatterAlong() in
 // common/atmosphere.glsl), where it isn't the default 8. Mobile GPUs get 6, which is a quarter
@@ -297,19 +298,40 @@ export class Earth {
     // Enhanced texture loading function with retry capability
     // This functionality was added in response to texture loads failing on first
     // load on some devices due to a non-deterministic race condition
-    async loadTexture(url, options = {}, retryCount = 3, retryDelay = 100) {
+    // With `settings` (the texture's format, colorSpace, wrapS and anisotropy), the texture comes
+    // back set up that way, and it is streamed where that can be done (textureStream.js): it
+    // arrives already on the GPU, a little per frame. That is for the textures that load while
+    // the globe is on screen, which uploading in one go would freeze for a moment (isOnGpu()
+    // tells the two kinds apart).
+    async loadTexture(url, options = {}, retryCount = 3, retryDelay = 100, settings = null) {
         const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
         const attemptLoad = async (remainingAttempts) => {
             try {
+                if (settings !== null && this.canStreamTextures()) {
+                    try {
+                        return await streamTexture(this.scene.renderer, url, settings);
+                    } catch (error) {
+                        if (!error.unsupported) {
+                            throw error;
+                        }
+                        // this browser turns out not to stream textures: load it as before
+                    }
+                }
+                let texture;
                 if (!mobileAndSafariCheck() && 'createImageBitmap' in window) {
                     // ImageBitmapLoader is preferred for loading textures onto the
                     // globe as it reduces memory usage and load times
-                    return await this.loadWithImageBitmap(url, options);
+                    texture = await this.loadWithImageBitmap(url, options);
                 } else {
                     // TextureLoader is a fallback method for Safari and mobile devices
-                    return await this.loadWithTextureLoader(url);
+                    texture = await this.loadWithTextureLoader(url);
                 }
+                if (settings !== null) {
+                    Object.assign(texture, settings);
+                    texture.needsUpdate = true;
+                }
+                return texture;
             } catch (error) {
                 if (remainingAttempts > 0) {
                     console.warn(`Attempt failed for ${url}, retrying in ${retryDelay}ms. Attempts remaining: ${remainingAttempts}`);
@@ -321,6 +343,13 @@ export class Earth {
         };
 
         return attemptLoad(retryCount);
+    }
+
+    // Whether textures are streamed (see loadTexture): on desktop browsers other than Safari,
+    // which are also the ones that get the 8192-wide textures. Mobile devices and Safari load
+    // theirs as they always have.
+    canStreamTextures() {
+        return !this.isMobileOrSafari && this.scene.renderer !== undefined && canStreamTextures();
     }
 
     // Helper function for ImageBitmapLoader logic
@@ -414,17 +443,15 @@ export class Earth {
     // Load one of the gibs-cloud-texture worker's data textures: a greyscale PNG whose single
     // channel holds a value per texel rather than a color. RedFormat keeps it at one byte per
     // texel on the GPU (32 MB at 8k instead of 128 MB as RGBA).
-    async loadDataTexture(url) {
+    loadDataTexture(url) {
         // premultiplyAlpha must be passed explicitly: setOptions replaces ImageBitmapLoader's defaults
-        const texture = await this.loadTexture(url, { premultiplyAlpha: 'none' }, 2, 1000);
-        texture.format = THREE.RedFormat;
-        texture.colorSpace = THREE.NoColorSpace;
-        // wrap across the antimeridian (the cloud shadow lookups step over it)
-        texture.wrapS = THREE.RepeatWrapping;
-        texture.anisotropy = Math.min(8,
-            this.scene.renderer?.capabilities.getMaxAnisotropy() || 8);
-        texture.needsUpdate = true;
-        return texture;
+        return this.loadTexture(url, { premultiplyAlpha: 'none' }, 2, 1000, {
+            format: THREE.RedFormat,
+            colorSpace: THREE.NoColorSpace,
+            // wrap across the antimeridian (the cloud shadow lookups step over it)
+            wrapS: THREE.RepeatWrapping,
+            anisotropy: Math.min(8, this.scene.renderer?.capabilities.getMaxAnisotropy() || 8)
+        });
     }
 
     // Load the cloud texture in the background and switch the clouds on once it arrives. This
@@ -441,7 +468,10 @@ export class Earth {
 
             await this.materialReady;
             // Upload it now, in its own task, rather than in the middle of the next frame
-            this.scene.renderer?.initTexture(cloudTexture);
+            // (unless it was streamed, and is there already)
+            if (!isOnGpu(cloudTexture)) {
+                this.scene.renderer?.initTexture(cloudTexture);
+            }
 
             const uniforms = this.earthMaterial.uniforms;
             const previous = uniforms.cloudTexture.value;
@@ -489,7 +519,9 @@ export class Earth {
             const seaIceTexture = await this.loadDataTexture(url);
 
             await this.materialReady;
-            this.scene.renderer?.initTexture(seaIceTexture);
+            if (!isOnGpu(seaIceTexture)) {
+                this.scene.renderer?.initTexture(seaIceTexture);
+            }
 
             const uniforms = this.earthMaterial.uniforms;
             const previous = uniforms.seaIceTexture.value;
@@ -572,18 +604,28 @@ export class Earth {
         this.earthTextureLoading = width;
         try {
             const [dayUrl, nightUrl] = this.getTextureUrls(width);
-            const [day, night] = await Promise.all(
-                [dayUrl, nightUrl].map((url) => this.loadTexture(url, {}, 1, 500))
-            );
-            this.configureEarthTextures(day, night);
+            const settings = this.getEarthTextureSettings();
+            const loaded = await Promise.allSettled([
+                this.loadTexture(dayUrl, {}, 1, 500, settings.day),
+                this.loadTexture(nightUrl, {}, 1, 500, settings.night)
+            ]);
+            const failure = loaded.find((result) => result.status === 'rejected');
+            if (failure !== undefined) {
+                // one is no use without the other, and a streamed one is already on the GPU
+                loaded.forEach((result) => disposeTexture(result.value));
+                throw failure.reason;
+            }
+            const [day, night] = loaded.map((result) => result.value);
 
-            // Upload them a frame apart, so neither upload lands in the same task as the other
-            // or as the night glow redraw that follows
+            // Unless they were streamed, upload them a frame apart, so neither upload lands in
+            // the same task as the other or as the night glow redraw that follows
             const renderer = this.scene.renderer;
-            renderer?.initTexture(day);
-            await nextFrame();
-            renderer?.initTexture(night);
-            await nextFrame();
+            for (const texture of [day, night]) {
+                if (!isOnGpu(texture)) {
+                    renderer?.initTexture(texture);
+                    await nextFrame();
+                }
+            }
 
             const uniforms = this.earthMaterial.uniforms;
             const previousDay = uniforms.dayTexture.value;
@@ -604,14 +646,20 @@ export class Earth {
         }
     }
 
-    configureEarthTextures(day, night) {
-        const anisotropy = Math.min(8, this.scene.renderer?.capabilities.getMaxAnisotropy() || 8);
-        for (const texture of [day, night]) {
-            texture.colorSpace = THREE.SRGBColorSpace;
-            texture.anisotropy = anisotropy;
-        }
+    // How the day and night textures are set up
+    getEarthTextureSettings() {
+        const day = {
+            colorSpace: THREE.SRGBColorSpace,
+            anisotropy: Math.min(8, this.scene.renderer?.capabilities.getMaxAnisotropy() || 8)
+        };
         // the night glow blur reads across the antimeridian
-        night.wrapS = THREE.RepeatWrapping;
+        return { day, night: { ...day, wrapS: THREE.RepeatWrapping } };
+    }
+
+    configureEarthTextures(day, night) {
+        const settings = this.getEarthTextureSettings();
+        Object.assign(day, settings.day);
+        Object.assign(night, settings.night);
     }
 
 
@@ -1221,6 +1269,12 @@ function createAirglowNoise() {
 // Scratch vectors for nightView(), which runs every frame
 const scratchPosition = new THREE.Vector3();
 const scratchDirection = new THREE.Vector3();
+
+// Whether a texture was streamed onto the GPU as it loaded (textureStream.js), which leaves
+// nothing to upload
+function isOnGpu(texture) {
+    return texture.isRenderTargetTexture === true;
+}
 
 // Free a texture's GPU memory and, for one loaded with ImageBitmapLoader, its decoded image
 function disposeTexture(texture) {
