@@ -141,19 +141,24 @@
             <a class="view-switch-option" href="./satellites.html" aria-label="Globe view" aria-current="page"
                 title="Globe view: the Earth from space">
                 <svg class="view-switch-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <circle cx="12" cy="12" r="9.25" />
-                    <ellipse cx="12" cy="12" rx="4" ry="9.25" />
-                    <path d="M2.75,12h18.5" />
+                    <!-- the Earth, and a satellite on an orbit that passes in front of it and round
+                         behind -->
+                    <g transform="rotate(-30 12 12)">
+                        <path d="M5.05,12.84A7,7 0 1 1 18.95,12.84M17.52,16.31A7,7 0 0 1 6.48,16.31" />
+                        <path d="M5.53,9.33A10,3.5 0 0 0 2,12A10,3.5 0 0 0 22,12A10,3.5 0 0 0 18.47,9.33" />
+                        <circle class="satellite" cx="22" cy="12" r="1.7" />
+                    </g>
                 </svg>
                 <span class="view-switch-label">Globe</span>
             </a>
             <a id="view-switch-link" class="view-switch-option" href="./skyview.html" aria-label="Sky view"
                 title="Sky view: the sky from the ground">
                 <svg class="view-switch-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M2.75,20.25q9.25-4.5,18.5,0" />
-                    <path class="star" d="M9,3.5l1.2,3.3l3.3,1.2l-3.3,1.2l-1.2,3.3l-1.2-3.3l-3.3-1.2l3.3-1.2Z" />
-                    <circle class="star" cx="17.25" cy="6" r="1.1" />
-                    <circle class="star" cx="16.5" cy="12.75" r="0.9" />
+                    <!-- stars over two mountains -->
+                    <path d="M1.75,20.5L8.5,12.5l3.6,4.3M9.75,20.5L15.75,14.5l6.5,6M1.75,20.5h20.5" />
+                    <path class="star" d="M6,2.6l0.95,2.45l2.45,0.95l-2.45,0.95l-0.95,2.45l-0.95-2.45l-2.45-0.95l2.45-0.95Z" />
+                    <circle class="star" cx="14.5" cy="4.5" r="1.1" />
+                    <circle class="star" cx="19.5" cy="9" r="0.9" />
                 </svg>
                 <span class="view-switch-label">Sky</span>
             </a>

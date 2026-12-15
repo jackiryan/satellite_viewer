@@ -1908,7 +1908,8 @@ a, button, input, select {
     stroke-linejoin: round;
 }
 
-.view-switch-icon .star {
+.view-switch-icon .star,
+.view-switch-icon .satellite {
     fill: currentColor;
     stroke: none;
 }
