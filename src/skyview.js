@@ -24,8 +24,9 @@
  *
  * The horizon is the skyline of the land around the observer, worked out from elevation tiles
  * in a worker a moment after the observer is put somewhere (terrainHorizonLoader.js,
- * applyTerrain below), so the Sun and the satellites set behind the mountains. Until it comes,
- * or if it can't be had, the horizon is level.
+ * applyTerrain below), so the Sun and the satellites set behind the mountains. With it comes a
+ * picture of the land below the skyline (terrainPanorama.js), which the ground is lit from.
+ * Until it comes, or if it can't be had, the horizon is level and the ground a level plain.
  */
 import * as THREE from 'three';
 import Stats from 'three/addons/libs/stats.module.js';

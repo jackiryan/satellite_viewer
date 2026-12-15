@@ -1,12 +1,14 @@
-/* terrainWorker.js - works out the sky view's terrain horizon (terrainHorizon.js) off the main
- * thread: fetching some thirty elevation tiles, decoding them and walking the rays takes a
- * second or so, most of it waiting for the network, and none of it should hold up a frame.
+/* terrainWorker.js - works out the sky view's terrain horizon (terrainHorizon.js) and the
+ * picture of the land below it (terrainPanorama.js) off the main thread: fetching some thirty
+ * elevation tiles, decoding them and walking the rays takes a second or so, most of it waiting
+ * for the network, and none of it should hold up a frame.
  *
  * The page (terrainHorizonLoader.js) posts
  *     { action: 'horizon', data: { id, latitude, longitude } }    work out the horizon there
  *     { action: 'cancel' }                                        never mind
  * and gets back one of
- *     { type: 'horizon', id, terrain }    terrain as terrainHorizon() gives it
+ *     { type: 'horizon', id, terrain }    terrain as terrainHorizon() gives it, and with it
+ *                                         terrain.panorama, as terrainPanorama() gives it
  *     { type: 'failed', id, reason }      a tile couldn't be had, or it took too long
  * Only the place asked for last matters, so a new request drops the one before it: its fetches
  * are aborted and it is never answered.
@@ -14,7 +16,8 @@
  * The heights of the tiles already fetched are kept (the last MAX_CACHED_TILES of them), so
  * going back to a place, or to one nearby, which shares the coarse tiles, asks for few or none.
  */
-import { terrainHorizon } from './terrainHorizon.js';
+import { loadTerrainGrids, horizonFromGrids } from './terrainHorizon.js';
+import { terrainPanorama } from './terrainPanorama.js';
 import { tileUrl, decodeTerrainTile } from './terrainTile.js';
 
 // About two places' worth of tiles, 256 KB each
@@ -75,11 +78,16 @@ async function workOutHorizon({ id, latitude, longitude }) {
     }, TIMEOUT);
 
     try {
-        const terrain = await terrainHorizon(latitude, longitude,
+        const { rings, grids, tiles: count } = await loadTerrainGrids(latitude, longitude,
             (zoom, x, y) => loadTile(zoom, x, y, controller.signal));
-        if (current === request) {
-            self.postMessage({ type: 'horizon', id, terrain }, [terrain.sines.buffer, terrain.distances.buffer]);
+        if (current !== request) {
+            return;
         }
+        const terrain = { ...horizonFromGrids(latitude, longitude, rings, grids), tiles: count };
+        terrain.panorama = terrainPanorama(latitude, longitude, rings, grids, terrain);
+        // the arrays are handed over, not copied
+        self.postMessage({ type: 'horizon', id, terrain },
+            [terrain.sines.buffer, terrain.distances.buffer, terrain.panorama.surface.buffer, terrain.panorama.shadow.buffer]);
     } catch (error) {
         // one tile failed: the others are no use now
         controller.abort();

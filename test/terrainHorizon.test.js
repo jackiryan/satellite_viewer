@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     AZIMUTH_BINS, EYE_HEIGHT, REFRACTION, MAX_RANGE, MAX_TILES,
-    apparentAltitude, destination, horizonPlan, TerrainGrid, terrainHorizon, horizonSineAt, horizonExtremes
+    apparentAltitude, destination, horizonPlan, TerrainGrid, loadTerrainGrids, walkRays, terrainHorizon,
+    horizonSineAt, horizonExtremes
 } from '../src/terrainHorizon.js';
 import { TILE_SIZE, tileX, tileY, tileGroundSize } from '../src/terrainTile.js';
 
@@ -305,6 +306,45 @@ test('one missing tile fails the whole horizon', async () => {
         return loadTile(zoom, x, y);
     }), /HTTP 404/);
     await assert.rejects(terrainHorizon(89, 0, loadTile), /poles/);
+});
+
+test('a walk takes each ray outward through the rings, a pixel at a time', async () => {
+    const latitude = 45.92;
+    const longitude = 6.87;
+    const height = (lat, lon) => 500 + 100 * (lat - latitude) + 50 * (lon - longitude);
+    const { rings, grids, tiles } = await loadTerrainGrids(latitude, longitude, world(height));
+    assert.equal(tiles, rings.reduce((sum, ring) => sum + ring.columns * ring.rows, 0));
+
+    const rays = 8;
+    const eye = 500 + EYE_HEIGHT;
+    const last = new Float64Array(rays);
+    const ring = new Int8Array(rays);
+    let steps = 0;
+    walkRays(latitude, longitude, rings, grids, rays, eye, (ray, k, distance, there, tangent, x, y, sinLatitude, turn) => {
+        // further out each time, never back to an inner ring, and by a pixel of the ring's tiles
+        assert.ok(distance > last[ray] && k >= ring[ray]);
+        assert.ok(distance > rings[k].inner && distance <= rings[k].outer);
+        if (k === ring[ray] && last[ray] > 0) {
+            assert.ok(Math.abs(distance - last[ray] - rings[k].step) < 1e-6);
+        }
+        last[ray] = distance;
+        ring[ray] = k;
+        if (steps++ % 61 === 0) {
+            // the place is where destination() says, the height is the land's there, and it
+            // is seen where apparentAltitude() says
+            const place = destination(latitude, longitude, ray * 360 / rays, distance);
+            assert.ok(Math.abs(Math.asin(sinLatitude) / DEG - place.latitude) < 1e-9);
+            assert.ok(Math.abs(longitude + turn / DEG - place.longitude) < 1e-9);
+            assert.ok(Math.abs(x - tileX(place.longitude, rings[k].zoom)) < 1e-9);
+            assert.ok(Math.abs(y - tileY(place.latitude, rings[k].zoom)) < 1e-9);
+            assert.ok(Math.abs(there - height(place.latitude, place.longitude)) < 0.05, `${there}`);
+            assert.ok(Math.abs(Math.atan(tangent) - apparentAltitude(distance, there, eye)) < 1e-12);
+        }
+    });
+    // every ray went the whole way
+    const reach = rings[rings.length - 1];
+    assert.ok(last.every((distance) => distance > reach.outer - reach.step && distance <= reach.outer));
+    assert.equal(steps, rays * rings.reduce((sum, r) => sum + Math.floor((r.outer - r.inner) / r.step), 0));
 });
 
 test('the horizon between two directions is a straight line, right round', () => {

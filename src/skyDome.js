@@ -9,7 +9,10 @@
  * draw over a bright sky comes out far too strong, and the edge of the quad shows. The ground
  * (shaders/skyview/groundFragment.glsl) is drawn last, over everything, so whatever is below the
  * horizon is hidden behind it. Its edge is the observer's horizon (observer.js): the skyline of
- * the land around them where that is known, and the level horizon otherwise.
+ * the land around them where that is known, and the level horizon otherwise. Below the edge it
+ * is the land as seen from where the observer stands (terrainPanorama.js), lit by the Sun and
+ * the sky through the same air as the sky's: slopes facing the Sun bright, the shadows the
+ * mountains cast, and far ridges fading into the haze.
  *
  * Exposure. The sky at noon is about a million times brighter than a dark night sky, and the eye
  * adapts to both; a screen can't show that range. So the sky adapts, as a camera's auto exposure
@@ -23,12 +26,16 @@
  */
 import * as THREE from 'three';
 import { atmosphereShape, createAirColumnTable } from './atmosphereTable.js';
+import { EYE_HEIGHT } from './terrainHorizon.js';
+import { ROW_SPREAD, NEAREST, FARTHEST, SHADOW_SECTORS, panoramaRowScale } from './terrainPanorama.js';
 import skyDomeVertexShader from './shaders/skyview/skyDomeVertex.glsl';
 import skyDomeFragmentShader from './shaders/skyview/skyDomeFragment.glsl';
 import groundFragmentShader from './shaders/skyview/groundFragment.glsl';
 
 // The globe's radius in the scene (earth.js), which the atmosphere model is scaled to
 const EARTH_RADIUS = 5;
+// Scene units to the meter, for the heights and distances of the land
+const METERS_TO_SCENE = EARTH_RADIUS / 6371000;
 
 // The air, as on the satellites page (earth.js, docs/atmosphere-shader.md), but at its true
 // thickness: the globe's atmosphere is stretched three times to show from space, and from the
@@ -55,10 +62,11 @@ const PARAMETERS = {
     saturation: 1.35,
     // the Sun's angular radius (radians): 16 arcminutes, a disk about half a degree across
     sunAngularRadius: 0.00465,
-    // dark ground, a little green (grass and trees: albedo about 0.1)
+    // dark ground, a little green (grass and trees: albedo about 0.1). There is no haze
+    // setting for the ground: far land fades by the air in front of it, which is the sky's
+    // (rayleighDepth, ozoneDepth and mieDepth above; about a third of the land's own light is
+    // left at 30 km).
     groundAlbedo: [0.07, 0.08, 0.06],
-    // the haze over the ground fades out about 2 degrees below the horizon
-    hazeAngle: 0.035,
     // the glow of a dark night sky, in the sky's radiance units before exposure: at night the
     // exposure shows it as a very dark blue-grey, a little lighter than the ground
     nightSky: [0.0000015, 0.000002, 0.0000035]
@@ -183,13 +191,27 @@ export class SkyDome {
             uniforms: {
                 ...this.uniforms,
                 groundAlbedo: new THREE.Uniform(new THREE.Vector3(...this.parameters.groundAlbedo)),
-                hazeAngle: new THREE.Uniform(this.parameters.hazeAngle),
                 // The ground's edge is the observer's horizon: the skyline of the land around
                 // them, or the level horizon (Observer.horizonTexture, set in update). North
                 // and east give a direction its azimuth, to look the horizon up by.
                 observerNorth: new THREE.Uniform(new THREE.Vector3(0, 0, -1)),
                 observerEast: new THREE.Uniform(new THREE.Vector3(1, 0, 0)),
-                horizonProfile: new THREE.Uniform(null)
+                horizonProfile: new THREE.Uniform(null),
+                // Below the edge, the picture of the land seen from there (Observer.land, set
+                // in update): its two textures, and what the shader needs to read them, which
+                // is how terrainPanorama.js lays out the rows and keeps the distances
+                terrainSurface: new THREE.Uniform(null),
+                terrainShadow: new THREE.Uniform(null),
+                surfaceRows: new THREE.Uniform(new THREE.Vector3(0, 1 / ROW_SPREAD, panoramaRowScale(0))),
+                surfaceDistance: new THREE.Uniform(new THREE.Vector2(NEAREST * METERS_TO_SCENE, Math.log(FARTHEST / NEAREST))),
+                // which of the land's horizons, kept for eight directions of the compass,
+                // stand between it and the Sun (updateLand below)
+                sunSectors: new THREE.Uniform([new THREE.Vector4(), new THREE.Vector4()]),
+                // and the observer's own horizon toward the Sun (the sine of its altitude),
+                // for the shadow on the land around them
+                sunSkyline: new THREE.Uniform(0),
+                // the eye's height above sea level, in scene units
+                eyeHeight: new THREE.Uniform(EYE_HEIGHT * METERS_TO_SCENE)
             },
             vertexShader: skyDomeVertexShader,
             fragmentShader: groundFragmentShader,
@@ -208,6 +230,7 @@ export class SkyDome {
         if (window.mobileAndSafariCheck?.()) {
             // fewer samples along each view ray on phones (as earth.js does for the globe)
             this.skyMaterial.defines = { SKY_SAMPLES: 10 };
+            this.groundMaterial.defines = { GROUND_SAMPLES: 1 };
         }
     }
 
@@ -238,8 +261,39 @@ export class SkyDome {
         this.groundMaterial.uniforms.observerNorth.value.copy(observer.north);
         this.groundMaterial.uniforms.observerEast.value.copy(observer.east);
         this.groundMaterial.uniforms.horizonProfile.value = observer.horizonTexture;
+        this.updateLand(observer, sunDirection);
         this.uniforms.sunDirection.value.copy(sunDirection);
         this.uniforms.skyExposure.value = skyExposure(this.daylight ? sunAltitude : -90) / rendererExposure;
         this.skyMaterial.uniforms.starVisibility.value = starVisibility(sunAltitude);
+    }
+
+    // The land below the horizon, as the observer has it now, and the Sun's place round the
+    // compass for its shadows
+    updateLand(observer, sunDirection) {
+        const uniforms = this.groundMaterial.uniforms;
+        const land = observer.land;
+        uniforms.terrainSurface.value = land.surface;
+        uniforms.terrainShadow.value = land.shadow;
+        uniforms.surfaceRows.value.set(land.top, 1 / ROW_SPREAD, panoramaRowScale(land.top));
+        // without terrain the observer is on the ellipsoid, and their eye a little above it
+        uniforms.eyeHeight.value = Math.max(observer.height * 1000, EYE_HEIGHT) * METERS_TO_SCENE;
+
+        // The land's horizon toward the Sun is read between the two of its eight directions
+        // on either side of the Sun's azimuth: all but those two count for nothing
+        const north = sunDirection.dot(observer.north);
+        const east = sunDirection.dot(observer.east);
+        uniforms.sunSkyline.value = observer.horizonSine(north, east);
+        const sector = Math.atan2(east, north) / (2 * Math.PI) * SHADOW_SECTORS;
+        const first = Math.floor(sector);
+        const share = sector - first;
+        const [a, b] = uniforms.sunSectors.value;
+        a.set(0, 0, 0, 0);
+        b.set(0, 0, 0, 0);
+        const count = (index, weight) => {
+            const m = ((index % SHADOW_SECTORS) + SHADOW_SECTORS) % SHADOW_SECTORS;
+            (m < 4 ? a : b).setComponent(m % 4, weight);
+        };
+        count(first, 1 - share);
+        count(first + 1, share);
     }
 }

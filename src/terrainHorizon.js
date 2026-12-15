@@ -33,6 +33,10 @@
  * the Earth from most places: from sea level, the top of a 4000 m mountain goes under the
  * horizon at about 250 km.
  *
+ * The same walk along the rays (walkRays) is what terrainPanorama.js makes its picture of the
+ * land from, for the ground of the sky view to be lit by: the land that the horizon is the top
+ * edge of.
+ *
  * Nothing here touches the DOM or three.js, so it can be tested with `npm test`. The tiles are
  * fetched and the horizon worked out off the main thread, in terrainWorker.js.
  */
@@ -49,11 +53,11 @@ export const AZIMUTH_BINS = 720;
 export const EYE_HEIGHT = 2;
 
 // The Earth's mean radius (m), for distances along the ground
-const EARTH_RADIUS = 6371008.8;
+export const EARTH_RADIUS = 6371008.8;
 // Lines of sight are worked out over an Earth this many times larger, which makes up for the
 // bending of light by the air (standard refraction, the surveyor's "k = 1/7")
 export const REFRACTION = 7 / 6;
-const EFFECTIVE_RADIUS = EARTH_RADIUS * REFRACTION;
+export const EFFECTIVE_RADIUS = EARTH_RADIUS * REFRACTION;
 
 // The finest ring's tiles are the zoom level whose pixels come nearest this size (m) at the
 // observer's latitude: about what the data has to give over most of the world (SRTM, 30 m)
@@ -90,22 +94,40 @@ export function apparentAltitude(distance, height, eye) {
 
 function apparentTangent(distance, height, eye) {
     const angle = distance / EFFECTIVE_RADIUS;
+    return sightTangent(height, eye, Math.cos(angle), Math.sin(angle));
+}
+
+// The same from the cosine and the sine of the angle between the two plumb lines, which all
+// the rays of a walk share at one distance (walkRays)
+function sightTangent(height, eye, cosSight, sinSight) {
     const r = EFFECTIVE_RADIUS + height;
     // in the plane of the two plumb lines: how far the point is above the eye's level, over
     // how far out it is
-    return (r * Math.cos(angle) - (EFFECTIVE_RADIUS + eye)) / (r * Math.sin(angle));
+    return (r * cosSight - (EFFECTIVE_RADIUS + eye)) / (r * sinSight);
 }
 
 // The place reached by going `distance` m from a latitude and longitude (degrees) along the
 // great circle that leaves toward `azimuth` (degrees from north through east), on a sphere of
 // the Earth's mean radius: { latitude, longitude } in degrees, the longitude not wrapped.
 export function destination(latitude, longitude, azimuth, distance) {
-    const lat = latitude * DEG;
-    const arc = distance / EARTH_RADIUS;
-    const sinLat = Math.sin(lat) * Math.cos(arc) + Math.cos(lat) * Math.sin(arc) * Math.cos(azimuth * DEG);
-    const turn = Math.atan2(Math.sin(azimuth * DEG) * Math.sin(arc) * Math.cos(lat),
-        Math.cos(arc) - Math.sin(lat) * sinLat);
-    return { latitude: Math.asin(Math.max(-1, Math.min(1, sinLat))) / DEG, longitude: longitude + turn / DEG };
+    const sinLat = Math.sin(latitude * DEG);
+    const cosLat = Math.cos(latitude * DEG);
+    const sinArc = Math.sin(distance / EARTH_RADIUS);
+    const cosArc = Math.cos(distance / EARTH_RADIUS);
+    const sinLatThere = sineOfLatitudeAlong(sinLat, cosLat, Math.cos(azimuth * DEG), sinArc, cosArc);
+    const turn = turnAlong(sinLat, cosLat, Math.sin(azimuth * DEG), sinArc, cosArc, sinLatThere);
+    return { latitude: Math.asin(Math.max(-1, Math.min(1, sinLatThere))) / DEG, longitude: longitude + turn / DEG };
+}
+
+// The two halves of that, from the sines and cosines of the latitude left, of the azimuth left
+// toward and of the arc gone (distance / EARTH_RADIUS): the sine of the latitude reached,
+function sineOfLatitudeAlong(sinLat, cosLat, cosAzimuth, sinArc, cosArc) {
+    return sinLat * cosArc + cosLat * sinArc * cosAzimuth;
+}
+
+// and how far east (radians) the longitude reached is of the one left
+function turnAlong(sinLat, cosLat, sinAzimuth, sinArc, cosArc, sinLatThere) {
+    return Math.atan2(sinAzimuth * sinArc * cosLat, cosArc - sinLat * sinLatThere);
 }
 
 /* Which tiles */
@@ -218,6 +240,62 @@ export class TerrainGrid {
     }
 }
 
+/* Walking the rays */
+
+/* Walks a ray outward along the ground from a place (degrees) in each of `count` directions,
+ * evenly spaced from north through east, the first due north, over the heights of the land
+ * around the place: grids holds a filled TerrainGrid for each ring of horizonPlan(latitude,
+ * longitude), in the same order. A ray is stepped through each ring a pixel of its tiles at a
+ * time, and at each step
+ *     visit(ray, ring, distance, height, tangent, x, y, sinLatitude, turn)
+ * is called, a ray's steps in order of distance (and every ray's step at one distance before
+ * any at the next):
+ * ray: which direction, from 0; ring: the index of the ring the height was read from
+ * distance: how far along the ground (m); height: of the land there (m above sea level)
+ * tangent: of the angle above level at which the land there is seen (apparentAltitude) from
+ *     `eye` m above sea level at the place
+ * x, y: where that is in the ring's grid (TerrainGrid.heightAt)
+ * sinLatitude, turn: the sine of the latitude there, and how far east (radians) its longitude
+ *     is of the place's
+ * Steps past the edge of the map (beyond 85 degrees), where nothing is known, are left out. */
+export function walkRays(latitude, longitude, rings, grids, count, eye, visit) {
+    const sinLat = Math.sin(latitude * DEG);
+    const cosLat = Math.cos(latitude * DEG);
+    const sinAzimuth = new Float64Array(count);
+    const cosAzimuth = new Float64Array(count);
+    for (let b = 0; b < count; b++) {
+        sinAzimuth[b] = Math.sin(b / count * TWO_PI);
+        cosAzimuth[b] = Math.cos(b / count * TWO_PI);
+    }
+
+    for (let k = 0; k < rings.length; k++) {
+        const ring = rings[k];
+        const grid = grids[k];
+        const size = 2 ** ring.zoom;
+        const xObserver = tileX(longitude, ring.zoom);
+        const steps = Math.floor((ring.outer - ring.inner) / ring.step);
+        for (let s = 1; s <= steps; s++) {
+            const distance = ring.inner + s * ring.step;
+            // along the ground on the true Earth; the line of sight on the refracted one
+            const sinArc = Math.sin(distance / EARTH_RADIUS);
+            const cosArc = Math.cos(distance / EARTH_RADIUS);
+            const sinSight = Math.sin(distance / EFFECTIVE_RADIUS);
+            const cosSight = Math.cos(distance / EFFECTIVE_RADIUS);
+            for (let b = 0; b < count; b++) {
+                // the place this far along the ray, in tiles
+                const sinLatThere = sineOfLatitudeAlong(sinLat, cosLat, cosAzimuth[b], sinArc, cosArc);
+                const turn = turnAlong(sinLat, cosLat, sinAzimuth[b], sinArc, cosArc, sinLatThere);
+                const x = xObserver + turn / TWO_PI * size;
+                const y = tileYFromSine(sinLatThere, ring.zoom);
+                const there = grid.heightAt(x, y);
+                // past the edge of the map: nothing known, taken as nothing there
+                if (Number.isNaN(there)) continue;
+                visit(b, k, distance, there, sightTangent(there, eye, cosSight, sinSight), x, y, sinLatThere, turn);
+            }
+        }
+    }
+}
+
 /* The horizon */
 
 /* The horizon around a place (degrees) from the heights of the land around it: grids holds a
@@ -234,47 +312,14 @@ export function horizonFromGrids(latitude, longitude, rings, grids, { bins = AZI
     if (!Number.isFinite(height)) {
         throw new Error('no height for the observer');
     }
-    const eye = height + eyeHeight;
-    const sinLat = Math.sin(latitude * DEG);
-    const cosLat = Math.cos(latitude * DEG);
 
     // the highest tangent of the altitude found along each ray so far, and where
     const tangents = new Float64Array(bins).fill(-Infinity);
     const distances = new Float32Array(bins);
-    const sinAzimuth = new Float64Array(bins);
-    const cosAzimuth = new Float64Array(bins);
-    for (let b = 0; b < bins; b++) {
-        sinAzimuth[b] = Math.sin(b / bins * TWO_PI);
-        cosAzimuth[b] = Math.cos(b / bins * TWO_PI);
-    }
-
-    rings.forEach((ring, k) => {
-        const grid = grids[k];
-        const size = 2 ** ring.zoom;
-        const xObserver = tileX(longitude, ring.zoom);
-        const steps = Math.floor((ring.outer - ring.inner) / ring.step);
-        for (let s = 1; s <= steps; s++) {
-            const distance = ring.inner + s * ring.step;
-            // along the ground on the true Earth; the line of sight on the refracted one
-            const sinArc = Math.sin(distance / EARTH_RADIUS);
-            const cosArc = Math.cos(distance / EARTH_RADIUS);
-            const sinSight = Math.sin(distance / EFFECTIVE_RADIUS);
-            const cosSight = Math.cos(distance / EFFECTIVE_RADIUS);
-            for (let b = 0; b < bins; b++) {
-                // the place this far along the ray (as destination()), in tiles
-                const sinLatThere = sinLat * cosArc + cosLat * sinArc * cosAzimuth[b];
-                const turn = Math.atan2(sinAzimuth[b] * sinArc * cosLat, cosArc - sinLat * sinLatThere);
-                const there = grid.heightAt(xObserver + turn / TWO_PI * size, tileYFromSine(sinLatThere, ring.zoom));
-                // past the edge of the map (beyond 85 degrees): nothing known, taken as nothing there
-                if (Number.isNaN(there)) continue;
-                // as apparentTangent()
-                const r = EFFECTIVE_RADIUS + there;
-                const tangent = (r * cosSight - (EFFECTIVE_RADIUS + eye)) / (r * sinSight);
-                if (tangent > tangents[b]) {
-                    tangents[b] = tangent;
-                    distances[b] = distance;
-                }
-            }
+    walkRays(latitude, longitude, rings, grids, bins, height + eyeHeight, (b, ring, distance, there, tangent) => {
+        if (tangent > tangents[b]) {
+            tangents[b] = tangent;
+            distances[b] = distance;
         }
     });
 
@@ -288,12 +333,14 @@ export function horizonFromGrids(latitude, longitude, rings, grids, { bins = AZI
     return { latitude, longitude, height, eyeHeight, sines, distances };
 }
 
-/* The horizon around a place (degrees), as horizonFromGrids, fetching the tiles it needs with
- * loadTile(zoom, x, y), which gives a promise of a tile's heights (terrainTile.js). The tile the
- * observer stands on is asked for first, by itself, so that when the tiles can't be had (no
- * network, say) one request fails rather than dozens. Rejects if any tile can't be had: a
- * horizon with a hole in it would be worse than the level one. */
-export async function terrainHorizon(latitude, longitude, loadTile, options) {
+/* The heights of the land around a place (degrees), as { rings, grids, tiles }: the rings of
+ * horizonPlan(latitude, longitude), a filled TerrainGrid for each, and how many tiles that
+ * took. The tiles are fetched with loadTile(zoom, x, y), which gives a promise of a tile's
+ * heights (terrainTile.js). The tile the observer stands on is asked for first, by itself, so
+ * that when the tiles can't be had (no network, say) one request fails rather than dozens.
+ * Rejects if any tile can't be had: a horizon with a hole in it would be worse than the level
+ * one. */
+export async function loadTerrainGrids(latitude, longitude, loadTile) {
     const rings = horizonPlan(latitude, longitude);
     if (rings === null) {
         throw new Error('there are no terrain tiles this near the poles');
@@ -318,7 +365,14 @@ export async function terrainHorizon(latitude, longitude, loadTile, options) {
     }
     await Promise.all(wanted.map(fill));
 
-    return { ...horizonFromGrids(latitude, longitude, rings, grids, options), tiles: wanted.length + (first >= 0 ? 1 : 0) };
+    return { rings, grids, tiles: wanted.length + (first >= 0 ? 1 : 0) };
+}
+
+// The horizon around a place (degrees), as horizonFromGrids, fetching the tiles it needs as
+// loadTerrainGrids does
+export async function terrainHorizon(latitude, longitude, loadTile, options) {
+    const { rings, grids, tiles } = await loadTerrainGrids(latitude, longitude, loadTile);
+    return { ...horizonFromGrids(latitude, longitude, rings, grids, options), tiles };
 }
 
 /* Reading the horizon */

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { Observer } from '../src/observer.js';
 import { AZIMUTH_BINS, EYE_HEIGHT } from '../src/terrainHorizon.js';
+import { PANORAMA_ROWS, SHADOW_ROWS } from '../src/terrainPanorama.js';
 
 const DEG = Math.PI / 180;
 
@@ -106,4 +107,47 @@ test('the terrain does not go with the observer to another place', () => {
     assert.equal(observer.terrain, null);
     assert.equal(observer.height, 0);
     assert.ok(observer.horizonSines.every((sine) => sine === 0));
+});
+
+test('the picture of the land below the horizon comes and goes with the terrain', () => {
+    const observer = new Observer(34.2, -118.17);
+    // without terrain: a level plain, one column that looks the same all round
+    const level = observer.land;
+    assert.ok(level.top > 0 && level.top < 0.2 * DEG);
+    assert.equal(level.surface.image.width, 1);
+    assert.equal(level.surface.image.height, PANORAMA_ROWS);
+    assert.equal(level.shadow.image.height, 2 * SHADOW_ROWS);
+
+    // a terrain's own picture is used as it is, not copied
+    const terrain = terrainAt(observer.latitude, observer.longitude);
+    terrain.panorama = {
+        top: 0.2, columns: 8, rows: 4, surface: new Uint8Array(8 * 4 * 4),
+        shadowColumns: 4, shadowRows: 2, shadow: new Uint8Array(4 * 2 * 2 * 4)
+    };
+    observer.setTerrain(terrain);
+    assert.notEqual(observer.land, level);
+    assert.equal(observer.land.top, 0.2);
+    assert.equal(observer.land.surface.image.data, terrain.panorama.surface);
+    assert.equal(observer.land.surface.image.width, 8);
+    assert.equal(observer.land.surface.image.height, 4);
+    assert.equal(observer.land.shadow.image.data, terrain.panorama.shadow);
+    assert.equal(observer.land.shadow.image.height, 4);
+    // the GPU filters both, and the columns wrap round the compass
+    for (const texture of [observer.land.surface, observer.land.shadow, level.surface]) {
+        assert.equal(texture.magFilter, THREE.LinearFilter);
+        assert.equal(texture.minFilter, THREE.LinearFilter);
+        assert.equal(texture.wrapS, THREE.RepeatWrapping);
+    }
+
+    // moving away, the plain is back, and the place's textures are let go
+    let disposed = 0;
+    observer.land.surface.addEventListener('dispose', () => disposed++);
+    observer.land.shadow.addEventListener('dispose', () => disposed++);
+    observer.setLocation(45.92, 6.87);
+    assert.equal(observer.land, level);
+    assert.equal(disposed, 2);
+
+    // a terrain that comes without a picture (as these tests' do) leaves the plain
+    observer.setTerrain(terrainAt(observer.latitude, observer.longitude));
+    assert.equal(observer.land, level);
 });

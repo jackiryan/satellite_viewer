@@ -22,6 +22,8 @@
  * stand (setTerrain), together with the height of the ground there. Until then, and wherever it
  * can't be had, the observer stands on the bare ellipsoid and the horizon is the level one.
  * Everything that the horizon hides asks here (isAboveHorizon, horizonSine, horizonTexture).
+ * With the horizon comes the picture of the land below it (terrainPanorama.js), which the
+ * observer holds as textures for the ground to be lit by (land).
  *
  * The stars are in J2000 (ICRS) coordinates, laid out in the "star map" world of skyCoords.js:
  * world = (x_icrs, z_icrs, -y_icrs). The satellites are in TEME, which has drifted from J2000
@@ -34,8 +36,29 @@ import * as THREE from 'three';
 import gstime from './gstime.js';
 import { getIcrfToTeme } from './moonephemeris.js';
 import { AZIMUTH_BINS, horizonSineAt } from './terrainHorizon.js';
+import { levelPanorama } from './terrainPanorama.js';
 
 const DEG = Math.PI / 180;
+
+// The picture of the land below the horizon (terrainPanorama.js) as textures for the ground's
+// shader (skyDome.js): { top, surface, shadow }, top being the altitude of the picture's first
+// row. The textures use the picture's arrays as they are. Both are bytes, so the GPU filters
+// them; the columns go right round the compass, so they wrap.
+function landTextures(panorama) {
+    const bytes = (data, width, height) => {
+        const texture = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+        texture.wrapS = THREE.RepeatWrapping;
+        texture.magFilter = THREE.LinearFilter;
+        texture.minFilter = THREE.LinearFilter;
+        texture.needsUpdate = true;
+        return texture;
+    };
+    return {
+        top: panorama.top,
+        surface: bytes(panorama.surface, panorama.columns, panorama.rows),
+        shadow: bytes(panorama.shadow, panorama.shadowColumns, 2 * panorama.shadowRows)
+    };
+}
 
 // Same km -> scene unit conversion as satelliteWorker.js and moon.js (Earth's radius of 5 = 6371 km)
 export const KM_TO_SCENE = 5 / 6371;
@@ -122,6 +145,10 @@ export class Observer {
         this.horizonSines = new Float32Array(AZIMUTH_BINS);
         this.horizonTexture = new THREE.DataTexture(this.horizonSines, AZIMUTH_BINS, 1, THREE.RedFormat, THREE.FloatType);
         this.horizonTexture.needsUpdate = true;
+        // What is seen below the horizon, for the ground to be lit by (landTextures above): a
+        // level plain, until setTerrain gives the picture of the land around the observer
+        this.levelLand = landTextures(levelPanorama());
+        this.land = this.levelLand;
 
         this.setLocation(latitude, longitude, height);
     }
@@ -173,17 +200,27 @@ export class Observer {
             this.setLocation(this.latitude, this.longitude, 0);
             return;
         }
+        this.clearHorizon();
         this.terrain = terrain;
         this.horizonSines.set(terrain.sines);
         this.horizonTexture.needsUpdate = true;
+        if (terrain.panorama) {
+            this.land = landTextures(terrain.panorama);
+        }
         this.setLocation(this.latitude, this.longitude, (terrain.height + terrain.eyeHeight) / 1000);
     }
 
-    // Back to the level horizon
+    // Back to the level horizon, and the level plain below it
     clearHorizon() {
         this.terrain = null;
         this.horizonSines.fill(0);
         this.horizonTexture.needsUpdate = true;
+        if (this.land !== this.levelLand) {
+            // the last place's picture is done with (its arrays stay with whoever made them)
+            this.land.surface.dispose();
+            this.land.shadow.dispose();
+            this.land = this.levelLand;
+        }
     }
 
     // Turn the observer with the Earth to this time
