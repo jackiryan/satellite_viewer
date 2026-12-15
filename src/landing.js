@@ -2,7 +2,8 @@
 import * as THREE from 'three';
 import { Timer } from 'three/addons/misc/Timer.js';
 import { initSky } from './skybox.js';
-import { initEarth, renderPixelRatio } from './earth.js';
+import { initEarth } from './earth.js';
+import { renderPixelRatio } from './device.js';
 import { Sun } from './sun.js';
 
 let camera, scene, renderer;

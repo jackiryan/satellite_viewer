@@ -6,20 +6,17 @@
  */
 import * as THREE from 'three';
 import { getMoonEphemeris } from './moonephemeris.js';
+import { mobileAndSafariCheck } from './device.js';
+// moonephemeris.js returns TEME vectors (z = north), in km. The scene uses the same axes as
+// satelliteWorker.js and sunangle.js, scene (x, y, z) = TEME (x, z, -y), and the same units
+// (the Earth's radius of 5 = 6371 km).
+import { KM_TO_SCENE, temeToScene } from './frames.js';
 import moonVertexShader from './shaders/moon/moonVertex.glsl';
 import moonFragmentShader from './shaders/moon/moonFragment.glsl';
 
-// Same km -> scene unit conversion as satelliteWorker.js (the Earth's radius of 5 = 6371 km)
-const KM_TO_SCENE = 5 / 6371;
 const EARTH_RADIUS_KM = 6371;
 const MOON_RADIUS_KM = 1737.4; // IAU mean radius, also the reference sphere of the SVS CGI Moon Kit
 const SUN_RADIUS_KM = 695700;  // IAU nominal solar radius
-
-// moonephemeris.js returns TEME vectors (z = north). The scene uses the same axes as
-// satelliteWorker.js and sunangle.js: scene (x, y, z) = TEME (x, z, -y).
-function temeToScene(v, target) {
-    return target.set(v[0], v[2], -v[1]);
-}
 
 // Moon class to encapsulate all moon rendering functionality
 export class Moon {
@@ -79,10 +76,9 @@ export class Moon {
     }
 
     // Same strategy as Earth.loadTexture: ImageBitmapLoader where it is reliable, and
-    // TextureLoader on Safari and mobile devices (mobileAndSafariCheck is defined in
-    // earth.js), retrying a few times
+    // TextureLoader on Safari and mobile devices (device.js), retrying a few times
     async loadTexture(url, retryCount = 3, retryDelay = 100) {
-        const useImageBitmap = !window.mobileAndSafariCheck?.() && 'createImageBitmap' in window;
+        const useImageBitmap = !mobileAndSafariCheck() && 'createImageBitmap' in window;
 
         for (let attempt = 0; ; attempt++) {
             try {

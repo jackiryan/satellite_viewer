@@ -10,26 +10,7 @@ import nightGlowFragmentShader from './shaders/earth/nightGlowFragment.glsl';
 import atmosphereVertexShader from './shaders/atmosphere/atmosphereVertex.glsl';
 import atmosphereFragmentShader from './shaders/atmosphere/atmosphereFragment.glsl';
 import { atmosphereShape, createAirColumnTable } from './atmosphereTable.js';
-
-// Mobile devices (including tablets). Taken from this very popular stackoverflow thread:
-// https://stackoverflow.com/questions/11381673/detecting-a-mobile-browser
-// no I do not intend to support iemobile or blackberry, but it doesn't hurt anything to have them in there.
-const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-
-window.mobileAndSafariCheck = function () {
-    // Detect Safari
-    const isSafari = /^((?!chrome|android).)*safari/i.test(navigator.userAgent);
-
-    return isSafari || isMobile;
-};
-
-// The pixel ratio to render at (viewer.js and landing.js). The globe's shaders run for every
-// pixel it covers and are the most expensive part of the frame, and phones have screens of up to
-// 3 device pixels per CSS pixel. On mobile devices this is capped at 2, which shades 2.25 times
-// fewer pixels than 3 with little visible difference at arm's length.
-export function renderPixelRatio() {
-    return isMobile ? Math.min(window.devicePixelRatio, 2) : window.devicePixelRatio;
-}
+import { isMobile, mobileAndSafariCheck } from './device.js';
 
 // Samples along each line of sight through the air in front of the globe (scatterAlong() in
 // common/atmosphere.glsl), where it isn't the default 8. Mobile GPUs get 6, which is a quarter
@@ -276,7 +257,7 @@ export class Earth {
 
         // Texture sizes in use and being loaded (see updateDetail). The upgrades stop at the
         // largest size the device gets (getMaxTextureWidth), and skip sizes that failed to load.
-        this.isMobileOrSafari = window.mobileAndSafariCheck();
+        this.isMobileOrSafari = mobileAndSafariCheck();
         this.useLowRes = false;
         this.earthTextureWidth = 0;
         this.earthTextureLoading = null;
@@ -321,7 +302,7 @@ export class Earth {
 
         const attemptLoad = async (remainingAttempts) => {
             try {
-                if (!window.mobileAndSafariCheck() && 'createImageBitmap' in window) {
+                if (!mobileAndSafariCheck() && 'createImageBitmap' in window) {
                     // ImageBitmapLoader is preferred for loading textures onto the
                     // globe as it reduces memory usage and load times
                     return await this.loadWithImageBitmap(url, options);

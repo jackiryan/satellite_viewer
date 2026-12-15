@@ -4,8 +4,16 @@ import * as THREE from 'three';
 import { OrbitManager } from './orbitManager';
 import { MessageBroker } from './messageBroker';
 import { WorkerPool } from './workerPool';
+import { DEFAULT_RATE } from './satelliteRate.js';
 
-function selectionKey(groupUrl, satId) {
+// The color of the satellites of a group that has no baseColor
+export const DEFAULT_GROUP_COLOR = '#c4a484';
+
+// When the page comes back into view, wait at most this long (ms) for the workers' positions
+// before drawing again
+const RESUME_TIMEOUT = 250;
+
+export function selectionKey(groupUrl, satId) {
     return `${groupUrl}#${satId}`;
 }
 
@@ -34,7 +42,7 @@ export class SatelliteGroupMap {
         this.instanceGeometry = geo;
 
         // All objects in the Other category have this blue color
-        this.instanceMaterial = new THREE.MeshBasicMaterial({ color: '#c4a484' });
+        this.instanceMaterial = new THREE.MeshBasicMaterial({ color: DEFAULT_GROUP_COLOR });
 
         this.workerPool = new WorkerPool();
         MessageBroker.getInstance().setWorkerPool(this.workerPool);
@@ -44,6 +52,45 @@ export class SatelliteGroupMap {
         const postClock = (anchor) => this.workerPool.broadcast({ action: 'setClock', data: anchor });
         postClock(clock.anchor);
         clock.onChange(postClock);
+
+        // How many times a second the workers work the positions out (see setUpdateRate)
+        this.updateRate = DEFAULT_RATE;
+
+        // A hidden page draws nothing, so the workers stop until it shows again. They then
+        // work the positions out for the present before anything else, which takes a few
+        // milliseconds; until they have, positionsCurrent is false and the page holds its
+        // frames (viewer.js, skyview.js), so that the first one drawn has every satellite
+        // where it is now rather than where it was when the page was left.
+        this.positionsCurrent = true;
+        this.resumeTimer = null;
+        this.onVisibilityChange = () => {
+            clearTimeout(this.resumeTimer);
+            if (document.hidden) {
+                this.workerPool.pause();
+                return;
+            }
+            const current = () => {
+                clearTimeout(this.resumeTimer);
+                this.positionsCurrent = true;
+            };
+            this.positionsCurrent = false;
+            this.workerPool.resume(current);
+            // a worker that is busy (loading a large group, say) doesn't hold the page up for long
+            this.resumeTimer = setTimeout(current, RESUME_TIMEOUT);
+        };
+        document.addEventListener('visibilitychange', this.onVisibilityChange);
+        if (document.hidden) {
+            this.workerPool.pause();
+        }
+    }
+
+    // Have the workers work the positions out this many times a second, DEFAULT_RATE at most
+    // (satelliteRate.js): the sky view asks for no more than its view can show
+    setUpdateRate(rate) {
+        if (rate !== this.updateRate) {
+            this.updateRate = rate;
+            this.workerPool.broadcast({ action: 'setRate', data: { rate } });
+        }
     }
 
     hasGroup(name) {
@@ -226,7 +273,8 @@ export class SatelliteGroupMap {
             const groupObj = this.map.get(groupUrl);
             groupObj.displayed = true;
             groupObj.mesh.instanceMatrix.needsUpdate = true;
-            groupObj.mesh.computeBoundingSphere();
+            // (the sky view's groups are points, which have no bounding sphere of their own)
+            groupObj.mesh.computeBoundingSphere?.();
             this.scene.add(groupObj.mesh);
             groupObj.orbitManager.showOrbits();
 
@@ -268,15 +316,17 @@ export class SatelliteGroupMap {
 
                 // Update the nearest displayed segment in all currently displayed orbits
                 // this code should be in the OrbitManager, but I'm not sure how to do that cleanly
-                const satIds = group.orbitManager.orbits.keys();
-                const instanceMat = new THREE.Matrix4();
-                for (const satId of satIds) {
+                const orbits = group.orbitManager.orbits;
+                // (most groups have no orbits showing, and the sky view's never do)
+                if (orbits.size === 0) {
+                    continue;
+                }
+                // the satellite's position is the last column of its instance matrix
+                const matrices = group.mesh.instanceMatrix.array;
+                for (const satId of orbits.keys()) {
                     if (group.orbitManager.satDisplayed(satId)) {
-                        const instanceNdx = satId;
-                        group.mesh.getMatrixAt(instanceNdx, instanceMat);
-                        const position = new THREE.Vector3();
-                        instanceMat.decompose(position, new THREE.Quaternion(), new THREE.Vector3());
-                        group.orbitManager.updateOrbitIndex(satId, [position.x, position.y, position.z]);
+                        const o = satId * 16;
+                        group.orbitManager.updateOrbitIndex(satId, [matrices[o + 12], matrices[o + 13], matrices[o + 14]]);
                     } else {
                         continue;
                     }

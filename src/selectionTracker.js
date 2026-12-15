@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { placeTooltip } from './hoverIntentHandler.js';
+import { easeInOutCubic, prefersReducedMotion } from './motion.js';
+import { projectToClient } from './projection.js';
 
 // How long the camera takes to turn toward a newly selected satellite
 const FLIGHT_DURATION = 1500; // ms
@@ -20,10 +22,6 @@ const MAX_OFF_CENTER = 0.5;
 const DEFAULT_EARTH_RADIUS = 5;
 
 const ORIGIN = new THREE.Vector3();
-
-function easeInOutCubic(x) {
-    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-}
 
 /* Keeps the tooltip next to the selected satellite it follows (SatelliteGroupMap.followed), and
  * turns the camera to face that satellite when it's picked in the search bar or the Satellites
@@ -52,7 +50,6 @@ export class SelectionTracker {
 
         // Scratch objects reused every frame
         this.position = new THREE.Vector3();
-        this.projected = new THREE.Vector3();
         this.screen = new THREE.Vector2();
         this.direction = new THREE.Vector3();
         this.normal = new THREE.Vector3();
@@ -73,7 +70,7 @@ export class SelectionTracker {
             fromTarget: this.controls.target.clone(),
             fromDirection: offset.clone().normalize(),
             fromDistance: offset.length(),
-            instant: window.matchMedia('(prefers-reduced-motion: reduce)').matches
+            instant: prefersReducedMotion()
         };
     }
 
@@ -165,15 +162,11 @@ export class SelectionTracker {
     onScreen(position) {
         const camera = this.camera;
         camera.updateMatrixWorld();
-        const projected = this.projected.copy(position).project(camera);
-        // behind the camera, or past the near or far plane
-        if (Math.abs(projected.z) > 1) {
-            return false;
-        }
         const rect = this.renderer.domElement.getBoundingClientRect();
-        const x = rect.left + (projected.x + 1) / 2 * rect.width;
-        const y = rect.top + (1 - projected.y) / 2 * rect.height;
-        if (x < 0 || x > window.innerWidth || y < 0 || y > window.innerHeight) {
+        // null behind the camera, or past the near or far plane
+        const screen = projectToClient(position, camera, rect, this.screen);
+        if (screen === null || screen.x < 0 || screen.x > window.innerWidth ||
+            screen.y < 0 || screen.y > window.innerHeight) {
             return false;
         }
 
@@ -189,7 +182,6 @@ export class SelectionTracker {
             return false;
         }
 
-        this.screen.set(x, y);
         return true;
     }
 }

@@ -1,11 +1,26 @@
 
 import * as satellite from 'satellite.js';
 import { simTimeAt } from './simClock.js';
+import { DEFAULT_RATE, pacedInterval } from './satelliteRate.js';
 
 // global state for this thread that holds one entry for each initialized group
 // see workerInitGroup for the layout of the object at each entry
 let satelliteMap = new Map();
 let started = false;
+
+/* When the positions are worked out (updatePositions): `rate` times a second, which the page
+ * sets ('setRate', see satelliteRate.js), but leaving at least twice as long as an update
+ * takes between the end of one and the start of the next (pacedInterval), and not at all
+ * while the page is hidden ('pause', until 'resume'). A change that would otherwise show a
+ * stale position for a while is followed by an update straight away: the clock being set, a
+ * group being shown again, and the page coming back into view. */
+let rate = DEFAULT_RATE;
+let paused = false;
+// the timeout for the next update, and when the last one was due (performance.now(), ms)
+let timer = null;
+let lastDue = 0;
+// how long an update has been taking (ms), smoothed over the last few
+let updateCost = 0;
 
 // scaleRadius and scaleFactor must be updated if the radius of the earth object ever changes,
 // will have to do for now since passing that state is annoying.
@@ -32,7 +47,6 @@ const velMax = 11.2; // km/s
 // The simulation clock's anchor, posted by the main thread (see simClock.js). Until it
 // arrives, run in real time.
 let clock = { wallMs: Date.now(), simMs: Date.now(), speed: 1 };
-const refreshRate = 60;
 
 self.onmessage = function (e) {
     const { action, data } = e.data;
@@ -49,12 +63,61 @@ self.onmessage = function (e) {
             break;
         case 'setClock':
             clock = data;
+            // a jump in time shows on the page's next frame, whatever the rate
+            updateNow();
+            break;
+        case 'setRate':
+            rate = Math.min(Math.max(data.rate, 1), DEFAULT_RATE);
+            scheduleUpdate();
+            break;
+        case 'pause':
+            paused = true;
+            scheduleUpdate();
+            break;
+        case 'resume':
+            paused = false;
+            updateNow();
+            // the positions are those of the present again: the page waits for this before it
+            // draws them (SatelliteGroupMap.positionsCurrent)
+            postMessage({ type: 'resumed', payload: data.id });
             break;
         case 'getPosVel':
             getPosVel(data);
             break;
     }
 };
+
+// Work the positions out, and set the timer for the next time. dueAt is when this update was
+// meant to run.
+function runUpdate(dueAt) {
+    const start = performance.now();
+    updatePositions();
+    const took = performance.now() - start;
+    updateCost = updateCost === 0 ? took : updateCost + 0.2 * (took - updateCost);
+    // The next is due an interval after this one was due, not after it ran: timers fire a
+    // little late, and the lateness would add up. One that ran a whole interval late (the
+    // thread was busy, or the browser held its timers back) is not caught up on.
+    lastDue = start - dueAt > pacedInterval(rate, updateCost) ? start : dueAt;
+    scheduleUpdate();
+}
+
+// Set the timer for the next update, or clear it while there is nothing to do
+function scheduleUpdate() {
+    clearTimeout(timer);
+    timer = null;
+    if (!started || paused) {
+        return;
+    }
+    const dueAt = lastDue + pacedInterval(rate, updateCost);
+    timer = setTimeout(() => runUpdate(dueAt), Math.max(0, dueAt - performance.now()));
+}
+
+// An update out of turn, after which the updates carry on from now
+function updateNow() {
+    if (started && !paused) {
+        runUpdate(performance.now());
+    }
+}
 
 function workerInitGroup(data) {
     const { url, groupData, buffer } = data;
@@ -85,10 +148,9 @@ function workerInitGroup(data) {
     // as the message is posted
     updatePositions();
     if (!started) {
-        setInterval(() => {
-            updatePositions();
-        }, 1000 / refreshRate);
         started = true;
+        lastDue = performance.now();
+        scheduleUpdate();
     }
     postMessage({
         type: 'eventLoopStarted',
@@ -190,7 +252,12 @@ function mag(v) {
 }
 
 function workerDisplayGroup(data) {
-    satelliteMap.get(data.url).displayed = true;
+    const groupObj = satelliteMap.get(data.url);
+    if (!groupObj.displayed) {
+        groupObj.displayed = true;
+        // its positions are from when it was hidden
+        updateNow();
+    }
 }
 
 function workerHideGroup(data) {

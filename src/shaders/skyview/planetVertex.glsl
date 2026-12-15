@@ -1,0 +1,23 @@
+// Sky View: the planets (planetMarkers.js)
+//
+// One point per planet. Its disk's radius and the sprite's size (both in drawing-buffer pixels)
+// and its brightness are worked out on the CPU from the planet's true size and magnitude.
+
+attribute vec3 color;
+attribute float size;
+attribute float radius;
+attribute float brightness;
+
+varying vec3 vColor;
+varying float vBrightness;
+varying float vSize;
+varying float vRadius;
+
+void main() {
+    vColor = color;
+    vBrightness = brightness;
+    vSize = size;
+    vRadius = radius;
+    gl_PointSize = size;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}

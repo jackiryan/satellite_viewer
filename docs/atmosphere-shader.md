@@ -511,7 +511,7 @@ Max (Chrome, ANGLE on Metal):
 
 For mobile devices, which have slower GPUs and screens of up to 3 device pixels per CSS pixel:
 
-- `renderPixelRatio()` in `earth.js` caps the pixel ratio `viewer.js` and `landing.js` render
+- `renderPixelRatio()` in `device.js` caps the pixel ratio `viewer.js` and `landing.js` render
   at to 2, which shades 2.25 times fewer pixels on a 3× screen.
 - The globe takes 6 samples per line of sight instead of 8 (`ATMOSPHERE_SAMPLES`, set through
   the material's `defines`). With 4, the twilight haze where the terminator meets the limb

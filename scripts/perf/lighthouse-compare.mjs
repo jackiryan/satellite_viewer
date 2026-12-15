@@ -70,8 +70,9 @@ const metrics = [
     ['Requests', (r) => r.audits['network-requests'].details.items.length, ''],
     ['Main-thread work', (r) => r.audits['mainthread-work-breakdown'].numericValue, 'ms']
 ];
+// (the globe has no sv:terrain-applied, and the sky view no sv:earth-textured or sv:clouds-visible)
 const marks = ['sv:first-frame', 'sv:earth-textured', 'sv:stars-visible', 'sv:satellites-visible',
-    'sv:clouds-visible', 'sv:scene-complete'];
+    'sv:clouds-visible', 'sv:terrain-applied', 'sv:scene-complete'];
 for (const name of marks) {
     metrics.push([name, (r) => r.audits['user-timings']?.details?.items
         ?.find((item) => item.name === name && item.timingType === 'Mark')?.startTime, 'ms']);
