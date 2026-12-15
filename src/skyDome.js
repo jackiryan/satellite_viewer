@@ -36,7 +36,7 @@ import { EYE_HEIGHT } from './terrainHorizon.js';
 import { ROW_SPREAD, NEAREST, FARTHEST, SHADOW_SECTORS, panoramaRowScale } from './terrainPanorama.js';
 import { mobileAndSafariCheck } from './device.js';
 import { prefersReducedMotion } from './motion.js';
-import { refraction, flattening } from './refraction.js';
+import { seenDirection, flattening } from './refraction.js';
 import {
     SEA, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CRESTED_WAVE_COUNT, RIPPLE_OCTAVES,
     seaWaves, waveShare, rippleOctaves, rippleDrift, seaTime, moonPhaseLight
@@ -346,16 +346,7 @@ export class SkyDome {
         // down. (The sky's light is reckoned from there too, which moves its glow a little
         // way with the Sun, by at most three quarters of a degree, and not at all below -3.)
         const seen = this.uniforms.sunDirection.value;
-        const altitude = Math.asin(Math.min(Math.max(sunDirection.dot(observer.up), -1), 1)) * 180 / Math.PI;
-        const lift = refraction(altitude) * Math.PI / 180;
-        seen.copy(sunDirection).addScaledVector(observer.up, -sunDirection.dot(observer.up));
-        if (lift > 0 && seen.lengthSq() > 1e-12) {
-            seen.normalize();
-            const angle = (altitude * Math.PI / 180) + lift;
-            seen.multiplyScalar(Math.cos(angle)).addScaledVector(observer.up, Math.sin(angle));
-        } else {
-            seen.copy(sunDirection);
-        }
+        const altitude = seenDirection(sunDirection, observer.up, seen);
         this.skyMaterial.uniforms.sunFlattening.value = flattening(altitude);
         this.updateLand(observer, seen);
         this.uniforms.skyExposure.value = skyExposure(this.daylight ? sunAltitude : -90) / rendererExposure;

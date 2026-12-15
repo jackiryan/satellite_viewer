@@ -14,6 +14,11 @@
  * -1.5 degrees, and fades out between there and -3, so the twilight after it, the sky's glow
  * worked out for the Sun where it truly is, is as it was.
  *
+ * Everything that is drawn where it is seen is lifted by the one function, seenDirection: the
+ * Sun (skyDome.js, and sun.js with the daylight hidden) and the Moon (skyview.js), so that the
+ * two keep together low in the sky, in an eclipse, and over the sea they rise out of and set
+ * into. The planets, the stars and the satellites are drawn where they truly are.
+ *
  * Nothing here touches the DOM or three.js, so it can be tested with `npm test`.
  */
 
@@ -45,4 +50,23 @@ export function apparentAltitude(altitude) {
 export function flattening(altitude) {
     const step = 0.05;
     return Math.min((apparentAltitude(altitude + step) - apparentAltitude(altitude - step)) / (2 * step), 1);
+}
+
+// The direction something is seen in, for the direction it truly is in: turned straight up
+// toward the zenith `up` by the lift. All are unit vectors, three.js's or anything with the
+// same methods; `out` may be `direction` itself. Returns the true altitude (degrees).
+export function seenDirection(direction, up, out) {
+    const sine = Math.min(Math.max(direction.dot(up), -1), 1);
+    const altitude = Math.asin(sine) / DEG;
+    const lift = refraction(altitude) * DEG;
+    // (the length of its part along the level horizon: none straight up, where nothing lifts)
+    const level = Math.sqrt(1 - sine * sine);
+    if (lift > 0 && level > 1e-6) {
+        const angle = altitude * DEG + lift;
+        out.copy(direction).addScaledVector(up, -sine)
+            .multiplyScalar(Math.cos(angle) / level).addScaledVector(up, Math.sin(angle));
+    } else {
+        out.copy(direction);
+    }
+    return altitude;
 }

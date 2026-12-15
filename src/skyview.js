@@ -52,6 +52,7 @@ import { TerrainHorizonLoader } from './terrainHorizonLoader.js';
 import { horizonExtremes } from './terrainHorizon.js';
 import { markSkyFrame } from './perfMarks.js';
 import { readViewParams } from './viewLink.js';
+import { seenDirection } from './refraction.js';
 import { ViewSwitch } from './viewSwitch.js';
 import { isMobile } from './device.js';
 import { DeviceLook } from './deviceLook.js';
@@ -491,7 +492,18 @@ function updateSunAndMoon(date) {
     // The Sun is far enough away to be in the same direction from everywhere on Earth
     sunAltitude = observer.altAz(sunDirection).altitude;
 
-    sun.material.uniforms.uSunDirection.value.copy(sunDirection);
+    // The Moon as the camera sees it, for its light on the sea and the planets that go behind
+    // it: lifted by the air near the horizon, as the sky lifts the Sun (refraction.js), and
+    // moved there in the scene, so that the two keep together low in the sky, and in an
+    // eclipse there
+    moonInSky.direction.subVectors(moon.moon.position, camera.position);
+    const moonDistance = moonInSky.direction.length();
+    seenDirection(moonInSky.direction.divideScalar(moonDistance), observer.up, moonInSky.direction);
+    moon.moon.position.copy(camera.position).addScaledVector(moonInSky.direction, moonDistance);
+    moonInSky.angularRadius = Math.asin(Math.min(1, moon.parameters.radius / moonDistance));
+
+    // (with the daylight hidden, the Sun is drawn where the sky would draw it)
+    seenDirection(sunDirection, observer.up, sun.material.uniforms.uSunDirection.value);
     // the ground covers the Sun's disk once it has set, but not the glare around it
     sun.visible = !daylight && sunAltitude > -1;
 
@@ -499,12 +511,6 @@ function updateSunAndMoon(date) {
     skyDome.setMoon(moon.moon.position, moon.parameters.radius);
     sun.setMoon(moon.moon.position, moon.parameters.radius);
     moonOccluder.position.copy(moon.moon.position);
-
-    // The Moon as the camera sees it, for the planets that go behind it and its light on the sea
-    moonInSky.direction.subVectors(moon.moon.position, camera.position);
-    const moonDistance = moonInSky.direction.length();
-    moonInSky.direction.divideScalar(moonDistance);
-    moonInSky.angularRadius = Math.asin(Math.min(1, moon.parameters.radius / moonDistance));
 }
 
 function animate() {
