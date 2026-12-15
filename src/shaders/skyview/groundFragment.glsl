@@ -30,12 +30,23 @@
 // The land itself is a plain dark surface, a little green. A plain seen from eye height has
 // no haze to speak of in front of it, since all of it that is far away is in the last tenth of
 // a degree under the horizon: its horizon is a clean edge.
+//
+// Where the picture says the ground is sea, it is drawn as water instead (sea.glsl), under the
+// same Sun and shadows and behind the same air. Where the picture has no sea in it at all, as
+// inland, none of that is looked at.
 
 // Steps along the line of sight to the land, for the light the air adds. skyDome.js sets
 // fewer on phones.
 #ifndef GROUND_SAMPLES
 #define GROUND_SAMPLES 2
 #endif
+// Steps along a ray up through the air, for the sky that the sea mirrors: fewer than the sky
+// itself is drawn with (SKY_SAMPLES in skyFromGround.glsl, which only the sea uses here),
+// since the mirror is ruffled and dim. skyDome.js sets fewer still on phones.
+#ifndef SEA_SKY_SAMPLES
+#define SEA_SKY_SAMPLES 6
+#endif
+#define SKY_SAMPLES SEA_SKY_SAMPLES
 
 #include ./skyFromGround.glsl;
 #include ./terrainHorizon.glsl;
@@ -54,6 +65,8 @@ uniform vec3 groundAlbedo;    // color of the ground
 uniform vec3 nightSky;        // as in skyDomeFragment.glsl
 uniform float daylight;       // 0 draws the ground as at night, for "Hide Daylight"
 uniform float skyExposure;    // as in skyDomeFragment.glsl
+
+#include ./sea.glsl;
 
 varying vec3 vDirection;
 
@@ -132,6 +145,33 @@ vec3 landHighlights(vec3 color) {
     return color * ((LAND_KNEE + range * (1.0 - exp(-(shown - LAND_KNEE) / range))) / shown);
 }
 
+// Whether the Sun reaches the land seen `range` away (scene units) at this place in the land's
+// pictures (turns round the compass, and rows down the surface picture, each 0 to 1), where the
+// sine of the Sun's altitude is muSun: 1 in the open, 0 in shadow.
+float sunReaches(float range, float turns, float row, float muSun) {
+    // Around the observer the land has the observer's own horizon, which is known exactly: it
+    // is lit while the Sun's disk shows above the skyline, and goes into shadow as the Sun is
+    // seen to set behind the mountain.
+    float lit = smoothstep(sunSkyline - SUN_RADIUS, sunSkyline + SUN_RADIUS, dot(sunDirection, observerUp));
+    // Further off the land has a horizon of its own, the more so the further off it is
+    float away = smoothstep(OBSERVERS_SHADOW.x, OBSERVERS_SHADOW.y, range);
+    if (away > 0.0) {
+        // toward the Sun it is read from the two of the land's eight horizons that the Sun
+        // is between: they are in one half of the shadow picture or the other, or one in each
+        vec2 shadowSize = vec2(textureSize(terrainShadow, 0));
+        vec2 shadowAt = vec2(turns, row) * vec2(shadowSize.x, 0.5 * shadowSize.y) - vec2(0.0, 0.5);
+        float sunHorizon = 0.0;
+        if (sunSectors[0] != vec4(0.0)) {
+            sunHorizon += dot(pictureAt(terrainShadow, shadowAt, shadowSize, 0.5 * shadowSize.y, 0.0), sunSectors[0]);
+        }
+        if (sunSectors[1] != vec4(0.0)) {
+            sunHorizon += dot(pictureAt(terrainShadow, shadowAt, shadowSize, 0.5 * shadowSize.y, 0.5), sunSectors[1]);
+        }
+        lit = mix(lit, smoothstep(sunHorizon - SHADOW_EDGE, sunHorizon + SHADOW_EDGE, muSun), away);
+    }
+    return lit;
+}
+
 void main() {
     vec3 dir = normalize(vDirection);
     float mu = dot(dir, observerUp);
@@ -146,7 +186,8 @@ void main() {
     // skyline that is nearly a cliff reaches; around the zenith and the nadir, where the
     // azimuth and with it the horizon looked up swing right round within a few pixels, the
     // change means nothing, and the cap keeps it from smearing ground into the sky there.
-    float pixel = min(fwidth(above), 8.0 * length(fwidth(dir)));
+    float pixelAngle = length(fwidth(dir));
+    float pixel = min(fwidth(above), 8.0 * pixelAngle);
     float coverage = clamp(0.5 - above / max(pixel, 1e-6), 0.0, 1.0);
     if (coverage <= 0.0) {
         discard;
@@ -156,9 +197,11 @@ void main() {
     // due north (in the middle of the first column), and its rows down from its top, closer
     // together near the top (panoramaRow() in terrainPanorama.js is the same sum).
     float turns = abs(north) + abs(east) > 0.0 ? atan(east, north) / 6.283185307179586 : 0.0;
-    float row = asinh(max(surfaceRows.x - asin(clamp(mu, -1.0, 1.0)), 0.0) * surfaceRows.y) * surfaceRows.z;
+    float below = max(surfaceRows.x - asin(clamp(mu, -1.0, 1.0)), 0.0) * surfaceRows.y;
+    float row = asinh(below) * surfaceRows.z;
     vec2 surfaceSize = vec2(textureSize(terrainSurface, 0));
-    vec4 surface = pictureAt(terrainSurface, vec2(turns, row) * surfaceSize - vec2(0.0, 0.5), surfaceSize, surfaceSize.y, 0.0);
+    vec2 surfaceAt = vec2(turns, row) * surfaceSize - vec2(0.0, 0.5);
+    vec4 surface = pictureAt(terrainSurface, surfaceAt, surfaceSize, surfaceSize.y, 0.0);
     // the normal's east and north components, as the square roots they are kept as
     vec2 lean = surface.xy * 2.0 - 1.0;
     lean *= abs(lean);
@@ -168,6 +211,22 @@ void main() {
     // How much of the sky's light reaches the land: what its horizons leave open, and of
     // that, what a slope turned from the zenith still faces
     float openSky = surface.a * (0.5 + 0.5 * dot(normal, observerUp));
+
+    // How much of the pixel is sea, and where the line of sight meets it: on the level sea
+    // itself, rather than at the distance the picture has kept, whose steps would show in
+    // the waves
+    float sea = 0.0;
+    float grazing = 0.0;
+    if (seaInView > 0.5) {
+        // (the picture's pixels to a pixel of the screen, across and down, from the angle
+        // each takes in: not from the change in what was read, which is undefined next to
+        // the pixels of sky dropped above)
+        float perRadian = max(surfaceSize.x / 6.283185307179586, surfaceSize.y * surfaceRows.y * surfaceRows.z / sqrt(1.0 + below * below));
+        sea = seaShare(pictureAt(terrainWater, surfaceAt, surfaceSize, surfaceSize.y, 0.0).r, pixelAngle * perRadian);
+        if (sea > 0.0) {
+            range = mix(range, seaDistance(mu, grazing), sea);
+        }
+    }
 
     // Where that land is: its height above sea level (the line of sight leaves the curve of
     // the Earth behind as it goes) and its own zenith
@@ -181,36 +240,29 @@ void main() {
     vec2 sunColumns = airColumnsAt(height, max(muSun, 0.0));
     vec3 skylight = skyIrradiance(muSun, sunColumns);
     vec3 sunlight = muSun > 0.0 ? exp(-extinction(sunColumns)) : vec3(0.0);
-    vec3 irradiance = skylight * openSky + (1.0 - openSky) * groundAlbedo * (sunlight * muSun + skylight);
-    float facing = dot(normal, sunDirection);
-    if (facing > 0.0 && muSun > -SHADOW_EDGE) {
-        // Whether the Sun reaches the land. Around the observer the land has the observer's own
-        // horizon, which is known exactly: it is lit while the Sun's disk shows above the
-        // skyline, and goes into shadow as the Sun is seen to set behind the mountain.
-        float lit = smoothstep(sunSkyline - SUN_RADIUS, sunSkyline + SUN_RADIUS, dot(sunDirection, observerUp));
-        // Further off the land has a horizon of its own, the more so the further off it is
-        float away = smoothstep(OBSERVERS_SHADOW.x, OBSERVERS_SHADOW.y, range);
-        if (away > 0.0) {
-            // toward the Sun it is read from the two of the land's eight horizons that the Sun
-            // is between: they are in one half of the shadow picture or the other, or one in each
-            vec2 shadowSize = vec2(textureSize(terrainShadow, 0));
-            vec2 shadowAt = vec2(turns, row) * vec2(shadowSize.x, 0.5 * shadowSize.y) - vec2(0.0, 0.5);
-            float sunHorizon = 0.0;
-            if (sunSectors[0] != vec4(0.0)) {
-                sunHorizon += dot(pictureAt(terrainShadow, shadowAt, shadowSize, 0.5 * shadowSize.y, 0.0), sunSectors[0]);
+    vec3 color = vec3(0.0);
+    if (sea < 1.0) {
+        vec3 irradiance = skylight * openSky + (1.0 - openSky) * groundAlbedo * (sunlight * muSun + skylight);
+        float facing = dot(normal, sunDirection);
+        if (facing > 0.0 && muSun > -SHADOW_EDGE) {
+            float lit = sunReaches(range, turns, row, muSun);
+            if (lit > 0.0) {
+                // (the Sun can be a little below level and still above the horizon of high land)
+                irradiance += (muSun > 0.0 ? sunlight : exp(-extinction(airColumnsAt(height, muSun)))) * (facing * lit);
             }
-            if (sunSectors[1] != vec4(0.0)) {
-                sunHorizon += dot(pictureAt(terrainShadow, shadowAt, shadowSize, 0.5 * shadowSize.y, 0.5), sunSectors[1]);
-            }
-            lit = mix(lit, smoothstep(sunHorizon - SHADOW_EDGE, sunHorizon + SHADOW_EDGE, muSun), away);
         }
-        if (lit > 0.0) {
-            // (the Sun can be a little below level and still above the horizon of high land)
-            irradiance += (muSun > 0.0 ? sunlight : exp(-extinction(airColumnsAt(height, muSun)))) * (facing * lit);
-        }
+        // the land's own light, as the screen shows it
+        color = landHighlights(groundAlbedo * irradiance * sunColor * (daylight * skyExposure));
     }
-    // the land's own light, as the screen shows it
-    vec3 color = landHighlights(groundAlbedo * irradiance * sunColor * (daylight * skyExposure));
+    if (sea > 0.0) {
+        // The water's light, under the Sun as far as its disk is above the level sea and out
+        // of the land's shadow
+        vec3 direct = vec3(0.0);
+        if (daylight > 0.5 && muSun > -SUN_RADIUS) {
+            direct = sunlight * (smoothstep(-SUN_RADIUS, SUN_RADIUS, muSun) * sunReaches(range, turns, row, muSun));
+        }
+        color = mix(color, seaLight(dir, vec2(east, north), range, grazing, pixelAngle, up, muSun, direct, skylight), sea);
+    }
 
     // The air between the land and the eye, as skyFromGround() adds up the air to the top of
     // the atmosphere, but along a line of sight that ends on the land. This low and this short,
@@ -276,8 +328,8 @@ void main() {
     }
 
     // At night the land is a dark shape against the glow of the night sky, which far land
-    // fades toward
-    color += nightSky * (mix(0.25, 0.7, 1.0 - transmittance.g) * skyExposure);
+    // fades toward (the sea has mirrored that glow already, and only fades)
+    color += nightSky * (mix(0.25 * (1.0 - sea), 0.7, 1.0 - transmittance.g) * skyExposure);
 
     gl_FragColor = vec4(color, coverage);
     #include <tonemapping_fragment>

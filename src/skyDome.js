@@ -12,7 +12,9 @@
  * the land around them where that is known, and the level horizon otherwise. Below the edge it
  * is the land as seen from where the observer stands (terrainPanorama.js), lit by the Sun and
  * the sky through the same air as the sky's: slopes facing the Sun bright, the shadows the
- * mountains cast, and far ridges fading into the haze.
+ * mountains cast, and far ridges fading into the haze. Where that land is sea, it is water
+ * (shaders/skyview/sea.glsl, with the waves and the look that sea.js sets): it mirrors the sky,
+ * and glitters under the Sun and the Moon.
  *
  * Exposure. The sky at noon is about a million times brighter than a dark night sky, and the eye
  * adapts to both; a screen can't show that range. So the sky adapts, as a camera's auto exposure
@@ -33,6 +35,8 @@ import { atmosphereShape, createAirColumnTable } from './atmosphereTable.js';
 import { EYE_HEIGHT } from './terrainHorizon.js';
 import { ROW_SPREAD, NEAREST, FARTHEST, SHADOW_SECTORS, panoramaRowScale } from './terrainPanorama.js';
 import { mobileAndSafariCheck } from './device.js';
+import { prefersReducedMotion } from './motion.js';
+import { SEA, WAVE_COUNT, WAVE_COUNT_MOBILE, seaWaves, seaTime, moonPhaseLight } from './sea.js';
 import skyDomeVertexShader from './shaders/skyview/skyDomeVertex.glsl';
 import skyDomeFragmentShader from './shaders/skyview/skyDomeFragment.glsl';
 import groundFragmentShader from './shaders/skyview/groundFragment.glsl';
@@ -137,6 +141,13 @@ export function starVisibility(sunAltitude) {
 const DARK_AIR_ALTITUDE = -(2 * Math.acos(EARTH_RADIUS / atmosphereShape(EARTH_RADIUS, PARAMETERS.atmosphereHeightScale).top)
     * 180 / Math.PI + 0.5);
 
+// The Moon's angular radius, as the sine of it: its light comes onto the sea as its disk
+// clears the observer's horizon
+const MOON_RADIUS = 0.0045;
+// The sea's waves are drawn as they are at this time (s) for a viewer who has asked for less
+// motion: still, but not all in step, as they are at time 0
+const STILL_SEA_TIME = 100;
+
 // Faintest magnitude the eye can see with the sun at this altitude (degrees), for the planets,
 // which are drawn one by one (planetMarkers.js): Venus shows in a clear day sky near the sun's
 // setting, Jupiter soon after sunset, and the faint stars only in full darkness.
@@ -179,6 +190,9 @@ export class SkyDome {
         // The two materials share the atmosphere's uniforms, so they always agree
         this.uniforms = createUniforms(this.parameters);
         this.daylight = true;
+        // fewer of the sea's waves on phones, and fewer steps through the sky it mirrors
+        const mobile = mobileAndSafariCheck();
+        const waveCount = mobile ? WAVE_COUNT_MOBILE : WAVE_COUNT;
 
         const geometry = new THREE.SphereGeometry(1, 64, 32);
 
@@ -244,7 +258,18 @@ export class SkyDome {
                 // for the shadow on the land around them
                 sunSkyline: new THREE.Uniform(0),
                 // the eye's height above sea level, in scene units
-                eyeHeight: new THREE.Uniform(EYE_HEIGHT * METERS_TO_SCENE)
+                eyeHeight: new THREE.Uniform(EYE_HEIGHT * METERS_TO_SCENE),
+                // The sea (sea.glsl): where it is in the land's picture, and whether there is
+                // any (updateLand); its waves and its look (sea.js); the time the waves are
+                // drawn at, and the Moon's light on them (updateSea)
+                terrainWater: new THREE.Uniform(null),
+                seaInView: new THREE.Uniform(0),
+                seaWaves: new THREE.Uniform(seaWaves(waveCount)),
+                seaTime: new THREE.Uniform(STILL_SEA_TIME),
+                seaColor: new THREE.Uniform(new THREE.Vector3(...SEA.color)),
+                seaRipples: new THREE.Uniform(SEA.ripples),
+                moonDirection: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
+                moonlight: new THREE.Uniform(0)
             },
             vertexShader: skyDomeVertexShader,
             fragmentShader: groundFragmentShader,
@@ -260,10 +285,11 @@ export class SkyDome {
         this.ground.frustumCulled = false;
         this.ground.renderOrder = 100;
 
-        if (mobileAndSafariCheck()) {
+        this.groundMaterial.defines = { SEA_WAVES: waveCount };
+        if (mobile) {
             // fewer samples along each view ray on phones (as earth.js does for the globe)
             this.skyMaterial.defines = { SKY_SAMPLES: 10 };
-            this.groundMaterial.defines = { GROUND_SAMPLES: 1 };
+            this.groundMaterial.defines = { SEA_WAVES: waveCount, GROUND_SAMPLES: 1, SEA_SKY_SAMPLES: 3 };
         }
     }
 
@@ -308,6 +334,8 @@ export class SkyDome {
         const land = observer.land;
         uniforms.terrainSurface.value = land.surface;
         uniforms.terrainShadow.value = land.shadow;
+        uniforms.terrainWater.value = land.water;
+        uniforms.seaInView.value = land.sea ? 1 : 0;
         uniforms.surfaceRows.value.set(land.top, 1 / ROW_SPREAD, panoramaRowScale(land.top));
         // without terrain the observer is on the ellipsoid, and their eye a little above it
         uniforms.eyeHeight.value = Math.max(observer.height * 1000, EYE_HEIGHT) * METERS_TO_SCENE;
@@ -329,5 +357,23 @@ export class SkyDome {
         };
         count(first, 1 - share);
         count(first + 1, share);
+    }
+
+    // The sea, where the observer has any in view (nothing is done where there is none): its
+    // waves as they are `seconds` into any steady count of real seconds (the wall clock: the
+    // sea doesn't race when the page's clock does), or still, for a viewer who has asked for
+    // less motion; and the Moon's light on the water, which goes by its phase and comes as it
+    // clears the observer's horizon.
+    // moonDirection: a unit vector toward the Moon from the observer, in the scene
+    updateSea(seconds, observer, sunDirection, moonDirection) {
+        if (!observer.land.sea) {
+            return;
+        }
+        const uniforms = this.groundMaterial.uniforms;
+        uniforms.seaTime.value = prefersReducedMotion() ? STILL_SEA_TIME : seaTime(seconds);
+        uniforms.moonDirection.value.copy(moonDirection);
+        const skyline = observer.horizonSine(moonDirection.dot(observer.north), moonDirection.dot(observer.east));
+        uniforms.moonlight.value = SEA.moonlight * moonPhaseLight(moonDirection.dot(sunDirection)) *
+            THREE.MathUtils.smoothstep(moonDirection.dot(observer.up), skyline - MOON_RADIUS, skyline + MOON_RADIUS);
     }
 }

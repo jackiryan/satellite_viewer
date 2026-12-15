@@ -192,6 +192,11 @@ export class TerrainGrid {
         this.width = columns * TILE_SIZE;
         this.height = rows * TILE_SIZE;
         this.heights = new Float32Array(this.width * this.height);
+        // Which pixels are at or below sea level in the tiles (a byte each, 1 or 0), where the
+        // tiles came with that (setTile); and which of those are sea, once that has been
+        // worked out (markSea() in terrainSea.js). null until then: no sea is known of.
+        this.low = null;
+        this.sea = null;
     }
 
     // The tiles the grid is made of, as [{ zoom, x, y, column, row }]: x and y name the tile
@@ -208,11 +213,18 @@ export class TerrainGrid {
         return tiles;
     }
 
-    // Put a tile's heights (terrainTile.js) in their place
-    setTile(column, row, heights) {
+    // Put a tile's heights (terrainTile.js) in their place, and with them, if they are given,
+    // which of its pixels are at or below sea level (`low`, as terrariumHeights fills it in)
+    setTile(column, row, heights, low = null) {
+        if (low !== null && this.low === null) {
+            this.low = new Uint8Array(this.width * this.height);
+        }
         for (let y = 0; y < TILE_SIZE; y++) {
-            this.heights.set(heights.subarray(y * TILE_SIZE, (y + 1) * TILE_SIZE),
-                (row * TILE_SIZE + y) * this.width + column * TILE_SIZE);
+            const to = (row * TILE_SIZE + y) * this.width + column * TILE_SIZE;
+            this.heights.set(heights.subarray(y * TILE_SIZE, (y + 1) * TILE_SIZE), to);
+            if (low !== null) {
+                this.low.set(low.subarray(y * TILE_SIZE, (y + 1) * TILE_SIZE), to);
+            }
         }
     }
 
@@ -236,6 +248,27 @@ export class TerrainGrid {
         const o = j * this.width + i;
         const top = h[o] + (h[o + 1] - h[o]) * fx;
         const bottom = h[o + this.width] + (h[o + this.width + 1] - h[o + this.width]) * fx;
+        return top + (bottom - top) * fy;
+    }
+
+    // How much of the ground at a place (x and y as heightAt) is sea, 0 to 1: read between the
+    // four pixels around it as a height is. 0 outside the grid, and where no sea is known of.
+    seaAt(x, y) {
+        const column = x - this.x0;
+        const row = y - this.y0;
+        if (this.sea === null || !(column >= 0 && column <= this.columns && row >= 0 && row <= this.rows)) {
+            return 0;
+        }
+        const px = Math.min(this.width - 1, Math.max(0, column * TILE_SIZE - 0.5));
+        const py = Math.min(this.height - 1, Math.max(0, row * TILE_SIZE - 0.5));
+        const i = Math.min(this.width - 2, Math.floor(px));
+        const j = Math.min(this.height - 2, Math.floor(py));
+        const fx = px - i;
+        const fy = py - j;
+        const s = this.sea;
+        const o = j * this.width + i;
+        const top = s[o] + (s[o + 1] - s[o]) * fx;
+        const bottom = s[o + this.width] + (s[o + this.width + 1] - s[o + this.width]) * fx;
         return top + (bottom - top) * fy;
     }
 }
@@ -336,10 +369,11 @@ export function horizonFromGrids(latitude, longitude, rings, grids, { bins = AZI
 /* The heights of the land around a place (degrees), as { rings, grids, tiles }: the rings of
  * horizonPlan(latitude, longitude), a filled TerrainGrid for each, and how many tiles that
  * took. The tiles are fetched with loadTile(zoom, x, y), which gives a promise of a tile's
- * heights (terrainTile.js). The tile the observer stands on is asked for first, by itself, so
- * that when the tiles can't be had (no network, say) one request fails rather than dozens.
- * Rejects if any tile can't be had: a horizon with a hole in it would be worse than the level
- * one. */
+ * heights (terrainTile.js), or of { heights, low } to say as well which of its pixels are at
+ * or below sea level (TerrainGrid.setTile). The tile the observer stands on is asked for first,
+ * by itself, so that when the tiles can't be had (no network, say) one request fails rather
+ * than dozens. Rejects if any tile can't be had: a horizon with a hole in it would be worse
+ * than the level one. */
 export async function loadTerrainGrids(latitude, longitude, loadTile) {
     const rings = horizonPlan(latitude, longitude);
     if (rings === null) {
@@ -354,7 +388,8 @@ export async function loadTerrainGrids(latitude, longitude, loadTile) {
         }
     });
     const fill = async ({ grid, tile }) => {
-        grid.setTile(tile.column, tile.row, await loadTile(tile.zoom, tile.x, tile.y));
+        const loaded = await loadTile(tile.zoom, tile.x, tile.y);
+        grid.setTile(tile.column, tile.row, loaded.heights ?? loaded, loaded.low ?? null);
     };
 
     const x = Math.floor(tileX(longitude, rings[0].zoom)) - rings[0].x0;

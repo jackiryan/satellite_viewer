@@ -6,7 +6,8 @@ import {
     panoramaRow, panoramaAltitude, panoramaRowScale, encodeDistance, decodeDistance, encodeLean, decodeLean,
     terrainPanorama, levelPanorama
 } from '../src/terrainPanorama.js';
-import { TILE_SIZE } from '../src/terrainTile.js';
+import { TILE_SIZE, SEA_LEVEL } from '../src/terrainTile.js';
+import { markSea } from '../src/terrainSea.js';
 
 const DEG = Math.PI / 180;
 const EARTH_RADIUS = 6371008.8;
@@ -254,4 +255,96 @@ test('the land has its own horizons, for its shadows', async () => {
     assert.ok(before.distance > 800 && before.distance < 1600, `${before.distance}`);
     assert.ok(before.horizons[0] > 3 && before.horizons[0] < 8, `${before.horizons[0]}`);
     assert.equal(before.horizons[4], 0);
+});
+
+/* The sea */
+
+// As world(), for a world with a sea in it: heightAt can be below 0, and a tile comes with
+// which of its pixels are at or below sea level, as the page's tiles do
+function worldWithSea(heightAt) {
+    const plain = world(heightAt);
+    return async (zoom, x, y) => {
+        const raw = await plain(zoom, x, y);
+        return { heights: raw.map((height) => Math.max(0, height)), low: Uint8Array.from(raw, (height) => (height <= SEA_LEVEL ? 1 : 0)) };
+    };
+}
+
+// As picture(), with the sea marked in the grids first
+async function pictureWithSea(latitude, longitude, heightAt, options = { columns: 180, shadowColumns: 90 }) {
+    const { rings, grids } = await loadTerrainGrids(latitude, longitude, worldWithSea(heightAt));
+    markSea(grids);
+    const horizon = horizonFromGrids(latitude, longitude, rings, grids);
+    return { horizon, panorama: terrainPanorama(latitude, longitude, rings, grids, horizon, options) };
+}
+
+// How much of what a picture has toward an azimuth and altitude (degrees) is sea, 0 to 1
+function waterSeen(panorama, azimuth, altitude) {
+    const { top, columns, rows, water } = panorama;
+    const c = Math.round(azimuth / 360 * columns) % columns;
+    return water[Math.min(rows - 1, Math.floor(panoramaRow(top, altitude * DEG) * rows)) * columns + c] / 255;
+}
+
+// An observer on a low island 600 m across, 3 m high, in an ocean; and a shore: the sea
+// east of a line 300 m east of the observer, land 5 m high to the west
+const ISLAND = (latitude, longitude) => (Math.hypot(latitude * DEG * EARTH_RADIUS, (longitude - 20) * DEG * EARTH_RADIUS) < 300 ? 3 : -4000);
+const SHORE = (latitude, longitude) => ((longitude - 20) * DEG * EARTH_RADIUS > 300 ? -30 : 5);
+
+test('from an island, the picture is water all round beyond the beach', async () => {
+    const { horizon, panorama } = await pictureWithSea(0, 20, ISLAND);
+    assert.equal(panorama.sea, true);
+    assert.equal(panorama.water.length, panorama.columns * panorama.rows);
+    assert.equal(horizon.height, 3);
+    // The island is level, so its edge, 300 m off, is seen eye height below level, and the
+    // sea beyond is seen over that edge: from there up to its horizon
+    const edge = -Math.atan(EYE_HEIGHT / 300) / DEG;
+    for (const azimuth of [0, 90, 180, 270, 316]) {
+        assert.equal(waterSeen(panorama, azimuth, -0.1), 1, `toward ${azimuth}`);
+        assert.equal(waterSeen(panorama, azimuth, edge + 0.15), 1);
+        assert.equal(waterSeen(panorama, azimuth, edge - 0.5), 0);
+        assert.equal(waterSeen(panorama, azimuth, -45), 0);
+        // above the sea's horizon the picture holds the horizon itself, which is water
+        assert.equal(waterSeen(panorama, azimuth, 0.1), 1);
+    }
+});
+
+test('on a shore, the picture is water toward the sea and land the other way', async () => {
+    const { panorama } = await pictureWithSea(0, 20, SHORE);
+    assert.equal(panorama.sea, true);
+    // (the sea is seen over the edge of the land, which is eye height below level 300 m off)
+    for (const altitude of [-0.05, -0.2]) {
+        assert.equal(waterSeen(panorama, 90, altitude), 1);
+        assert.equal(waterSeen(panorama, 270, altitude), 0);
+    }
+    assert.equal(waterSeen(panorama, 90, -30), 0, 'the land at the observer\'s feet');
+    // to the north-east the shore is further off, and the sea is seen beyond it all the same
+    assert.equal(waterSeen(panorama, 45, -0.05), 1);
+    assert.equal(waterSeen(panorama, 315, -0.05), 0);
+    // where the shore crosses a pixel, the pixel is part sea
+    assert.ok(panorama.water.some((value) => value > 0 && value < 255));
+});
+
+test('the rest of the picture is the same with the sea marked or not, and inland has none', async () => {
+    const marked = await pictureWithSea(0, 20, SHORE);
+    const unmarked = await picture(0, 20, (latitude, longitude) => Math.max(0, SHORE(latitude, longitude)));
+    assert.deepEqual(marked.horizon.sines, unmarked.horizon.sines);
+    assert.equal(marked.panorama.top, unmarked.panorama.top);
+    assert.deepEqual(marked.panorama.surface, unmarked.panorama.surface);
+    assert.deepEqual(marked.panorama.shadow, unmarked.panorama.shadow);
+    // tiles that don't say what is at sea level give a picture with no sea
+    assert.equal(unmarked.panorama.sea, false);
+    assert.ok(unmarked.panorama.water.every((value) => value === 0));
+
+    // land below sea level, with no sea to be joined to, is land
+    const basin = await pictureWithSea(0, 20, () => -80);
+    assert.equal(basin.panorama.sea, true, 'a world below sea level to the edge of the map is all sea');
+    const dry = await pictureWithSea(0, 20, (latitude, longitude) =>
+        (Math.hypot(latitude * DEG * EARTH_RADIUS, (longitude - 20) * DEG * EARTH_RADIUS) < 20e3 ? -80 : 300));
+    assert.equal(dry.panorama.sea, false);
+    assert.ok(dry.panorama.water.every((value) => value === 0));
+
+    // and the level plain that stands in where there is no terrain has none
+    const level = levelPanorama();
+    assert.equal(level.sea, false);
+    assert.equal(level.water.length, level.rows);
+    assert.ok(level.water.every((value) => value === 0));
 });

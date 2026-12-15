@@ -19,7 +19,7 @@
  * off is many steps of the ray squeezed into one pixel, and a slope facing the observer is one
  * step spread over several.
  *
- * The picture has two parts, both small textures of bytes (which every WebGL2 device can
+ * The picture has three parts, all small textures of bytes (which every WebGL2 device can
  * filter, unlike float textures):
  *
  *   surface   PANORAMA_COLUMNS x PANORAMA_ROWS, 4 bytes to a pixel (1.8 MB): the east and
@@ -32,6 +32,9 @@
  *             SHADOW_SECTORS directions of the compass, the first due north. The Sun lights
  *             that land when it is above that horizon, so this is where the shadows that
  *             mountains cast come from. It is coarser than the surface, since shadows are soft.
+ *   water     as many pixels as the surface, a byte each (0.5 MB): how much of what is seen
+ *             there is sea (terrainSea.js), 0 to 1 as 0 to 255, which the shader draws as
+ *             water. The sea is in the other two parts as well, as level land at height 0.
  *
  * The columns go round from north through east, the first due north, as the horizon's do. The
  * rows go from `top` (an altitude just above the highest point of the skyline, different for
@@ -94,6 +97,13 @@ const SHADOW_GROWTH = 1.5;
 // and from no nearer the land than this many times the width of ground that a pixel of the
 // shadow picture takes in there
 const SHADOW_CLEARANCE = 1.5;
+
+// The picture has sea in it if this much (of 255) of any one pixel of the land in view is
+// sea: a little under the half at which the shader's shore is drawn (SHORE in
+// shaders/skyview/sea.glsl). Less than that everywhere, as where all that shows of the sea is
+// a sliver along a far horizon, a tenth of a degree deep, and no water is drawn: the shader
+// doesn't look for any.
+const SEA_IN_VIEW = 112;
 
 /* The rows */
 
@@ -196,12 +206,15 @@ function toObserverFrame(sinLat, cosLat, sinThere, turn) {
 /* The picture of the land around a place (degrees), from the heights of the land around it
  * (rings and grids as for horizonFromGrids) and the horizon worked out from them (what
  * horizonFromGrids returned, for the same eye height). Returns
- *     { top, columns, rows, surface, shadowColumns, shadowRows, shadow }
+ *     { top, columns, rows, surface, shadowColumns, shadowRows, shadow, water, sea }
  * top: the altitude (radians) of the top of the first row (see panoramaRow)
  * surface: columns x rows pixels of 4 bytes, row by row from the top, each row from north
  *     through east: [encodeLean(east), encodeLean(north), encodeDistance(distance), open sky]
  * shadow: shadowColumns x (2 x shadowRows) pixels of 4 bytes: the first shadowRows rows hold
  *     the land's horizons toward the first four sectors, the rest toward the other four
+ * water: columns x rows bytes, laid out as the surface: how much of the pixel is sea, where
+ *     the grids have their sea marked (markSea() in terrainSea.js), and 0 otherwise
+ * sea: whether any sea is in view (a pixel of the land seen, at least SEA_IN_VIEW of which is)
  */
 export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
     columns = PANORAMA_COLUMNS, rows = PANORAMA_ROWS, shadowColumns = SHADOW_COLUMNS, shadowRows = SHADOW_ROWS
@@ -264,14 +277,17 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
     const lastTurn = new Float64Array(columns);
     const lastNormal = new Float32Array(columns * 3);
     const lastHasNormal = new Uint8Array(columns);
+    // (how much of the ground at that step is sea: kept and worked out with its normal)
+    const lastSea = new Float32Array(columns).fill(grids[0].seaAt(lastX[0], lastY[0]));
     // and how far away the land that stands highest is: the skyline
     const skylineDistance = new Float64Array(columns);
 
-    // For each pixel: how much of it has been filled in, and the sums over that of the normal
-    // and of the logarithm of the distance; and the distance of the one stretch of ground
-    // that fills the most of it, for the shadows
+    // For each pixel: how much of it has been filled in, and the sums over that of the normal,
+    // of the logarithm of the distance and of the share that is sea; and the distance of the
+    // one stretch of ground that fills the most of it, for the shadows
     const weights = new Float32Array(columns * rows);
     const sums = new Float32Array(columns * rows * 4);
+    const seaSums = new Float32Array(columns * rows);
     const mostWeight = new Float32Array(columns * rows);
     const mostDistance = new Float32Array(columns * rows);
 
@@ -286,8 +302,10 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
                 lastNormal[c * 3] = normalEast;
                 lastNormal[c * 3 + 1] = normalNorth;
                 lastNormal[c * 3 + 2] = normalUp;
+                lastSea[c] = grids[lastRing[c]].seaAt(lastX[c], lastY[c]);
             }
             normalAt(k, distance, x, y, sinThere, turn);
+            const seaHere = grids[k].seaAt(x, y);
 
             // The stretch of ground from the last step to this one is seen between the highest
             // angle so far and this step's: share it out among the rows that takes in
@@ -297,6 +315,7 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
             const e0 = lastNormal[c * 3];
             const n0 = lastNormal[c * 3 + 1];
             const u0 = lastNormal[c * 3 + 2];
+            const s0 = lastSea[c];
             for (let j = Math.floor(from); j < bottom; j++) {
                 const a = Math.max(from, j);
                 const b = Math.min(bottom, j + 1);
@@ -313,6 +332,7 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
                 sums[i * 4 + 1] += weight * (n0 + (normalNorth - n0) * along);
                 sums[i * 4 + 2] += weight * (u0 + (normalUp - u0) * along);
                 sums[i * 4 + 3] += weight * Math.log(there);
+                seaSums[i] += weight * (s0 + (seaHere - s0) * along);
                 if (weight > mostWeight[i]) {
                     mostWeight[i] = weight;
                     mostDistance[i] = there;
@@ -324,6 +344,7 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
             lastNormal[c * 3] = normalEast;
             lastNormal[c * 3 + 1] = normalNorth;
             lastNormal[c * 3 + 2] = normalUp;
+            lastSea[c] = seaHere;
             lastHasNormal[c] = 1;
         } else {
             lastHasNormal[c] = 0;
@@ -344,7 +365,10 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
     // land seen along the ray, so that just under the skyline the picture runs out to that
     // (the skyline's own pixel is the average of all it takes in, some of it much nearer). A
     // pixel that nothing filled lower down (where the map ran out) takes what the one below has.
+    // The water goes the same way: sky above a skyline that is the sea's horizon is water.
     const surface = new Uint8Array(columns * rows * 4);
+    const water = new Uint8Array(columns * rows);
+    let sea = false;
     for (let c = 0; c < columns; c++) {
         const seen = skylineDistance[c] > 0;
         const skyline = [
@@ -352,6 +376,7 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
             encodeLean(seen ? lastNormal[c * 3 + 1] : 0),
             encodeDistance(seen ? skylineDistance[c] : NEAREST)
         ];
+        const skylineWater = seen ? Math.round(255 * lastSea[c]) : 0;
         let below = -1;
         for (let j = rows - 1; j >= 0; j--) {
             const i = j * columns + c;
@@ -361,15 +386,20 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
                 surface[o] = encodeLean(sums[o] / length);
                 surface[o + 1] = encodeLean(sums[o + 1] / length);
                 surface[o + 2] = encodeLogDistance(sums[o + 3] / weights[i]);
+                water[i] = Math.round(255 * Math.min(1, seaSums[i] / weights[i]));
             } else if (j < Math.floor(highestRow[c]) || below < 0) {
                 surface.set(skyline, o);
+                water[i] = skylineWater;
                 mostDistance[i] = Math.max(NEAREST, skylineDistance[c]);
             } else {
                 surface[o] = surface[below];
                 surface[o + 1] = surface[below + 1];
                 surface[o + 2] = surface[below + 2];
+                water[i] = water[below / 4];
                 mostDistance[i] = mostDistance[below / 4];
             }
+            // (only what is seen counts: not the skyline repeated above itself)
+            sea ||= weights[i] > 0 && water[i] >= SEA_IN_VIEW;
             below = o;
         }
     }
@@ -393,7 +423,7 @@ export function terrainPanorama(latitude, longitude, rings, grids, horizon, {
             surface[(j * columns + c) * 4 + 3] = Math.round(upper + (lower - upper) * fy);
         }
     }
-    return { top, columns, rows, surface, shadowColumns, shadowRows, shadow };
+    return { top, columns, rows, surface, shadowColumns, shadowRows, shadow, water, sea };
 }
 
 /* The shadow picture (see the top of the file): for the land seen at each of its pixels, the
@@ -517,7 +547,8 @@ function landHorizons(latitude, longitude, rings, grids, distances, columns, row
 /* The picture of a level plain seen from eyeHeight m above it, with the same rows as a
  * terrain's and a single column, since it looks the same all round: for where there is no
  * terrain. The plain is the sea-level sphere, so the ground goes no further than its horizon,
- * 5 km off for an eye 2 m up. Returned as terrainPanorama returns it. */
+ * 5 km off for an eye 2 m up. Returned as terrainPanorama returns it: it is land, with no sea
+ * (what is there isn't known without the tiles). */
 export function levelPanorama({ eyeHeight = EYE_HEIGHT, rows = PANORAMA_ROWS, shadowRows = SHADOW_ROWS } = {}) {
     // The top is half a row above level, so that the middle of the first row is the level
     // horizon and holds the plain's far edge (found by trying: the rows' scale depends on
@@ -536,5 +567,8 @@ export function levelPanorama({ eyeHeight = EYE_HEIGHT, rows = PANORAMA_ROWS, sh
             : Math.sqrt(2 * EFFECTIVE_RADIUS * eyeHeight);
         surface.set([encodeLean(0), encodeLean(0), encodeDistance(distance), 255], j * 4);
     }
-    return { top, columns: 1, rows, surface, shadowColumns: 1, shadowRows, shadow: new Uint8Array(shadowRows * 2 * 4) };
+    return {
+        top, columns: 1, rows, surface, shadowColumns: 1, shadowRows, shadow: new Uint8Array(shadowRows * 2 * 4),
+        water: new Uint8Array(rows), sea: false
+    };
 }

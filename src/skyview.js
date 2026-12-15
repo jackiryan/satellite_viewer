@@ -460,6 +460,8 @@ function animate() {
 
     updateSunAndMoon(date);
     skyDome.update(camera, observer, sunDirection, sunAltitude, renderer.toneMappingExposure);
+    // the sea's waves run on the wall clock, whatever the speed of the page's
+    skyDome.updateSea(frameTime / 1000, observer, sunDirection, moonInSky.direction);
     if (skybox !== undefined) {
         // Not drawn at all while the daylight leaves nothing of the stars to see: except in
         // the first frame they are there for, which gets their shader and textures to the GPU
