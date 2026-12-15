@@ -127,6 +127,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.altitude = 30;
         this.fov = SkyViewControls.defaultFov(camera.aspect);
         this.targetFov = this.fov;     // the wheel and keys ease fov toward this
+        this.screenFov = this.fov;     // the default for the screen's shape (see update())
 
         this.isDragging = false;       // a drag or pinch is under way ('start' was dispatched)
 
@@ -221,6 +222,16 @@ export class SkyViewControls extends THREE.EventDispatcher {
     // Call once per frame, after observer.update() and before anything reads the camera.
     update(deltaSeconds) {
         const dt = Math.min(Math.max(deltaSeconds, 0), 0.1); // a stalled frame doesn't fling the view
+
+        // A phone turned on its side, or back upright, is a screen of the other shape: go to
+        // the field of view that suits it, unless the user has zoomed to one of their own
+        const screenFov = SkyViewControls.defaultFov(this.camera.aspect);
+        if (screenFov !== this.screenFov) {
+            if (this.fov === this.screenFov && this.targetFov === this.screenFov) {
+                this.fov = this.targetFov = screenFov;
+            }
+            this.screenFov = screenFov;
+        }
 
         if (this.animation) {
             const a = this.animation;

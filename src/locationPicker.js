@@ -225,11 +225,23 @@ export class LocationPicker {
     /* The map: an equirectangular world map, so the place is a straight line from the left
        (longitude) and from the top (latitude). A click or tap picks a place. A drag moves the
        marker as it goes and picks the place where it is let go, so the sky isn't worked out
-       again for every step along the way. */
+       again for every step along the way.
+
+       A finger on the map may be there to scroll the menu instead, which the map lets it do
+       (touch-action: pan-y in main.css: the browser takes a touch that moves up or down, and
+       cancels the pointer). So a touch doesn't move the marker where it lands, as the mouse
+       does: only once it has set off sideways, as a drag, or been lifted where it landed, as a
+       tap. One that set off up or down picks nothing, whether or not the browser took it. */
     initMap() {
         // The pointer that is dragging on the map, if any, and the place it is over
         this.dragPointer = null;
         this.preview = null;
+        // Where a touch landed (client pixels), until it has moved far enough to tell a drag
+        // from a scroll; null for a mouse or a pen, and for a touch that is dragging
+        let touchStart = null;
+        // How far a touch can move (CSS pixels) and still be a tap, as on the sky itself
+        // (skyViewControls.js)
+        const TOUCH_SLOP = 8;
 
         const placeAt = (e) => {
             const rect = this.map.getBoundingClientRect();
@@ -248,12 +260,31 @@ export class LocationPicker {
             this.map.focus({ preventScroll: true });
             this.map.setPointerCapture(e.pointerId);
             this.dragPointer = e.pointerId;
-            this.showPreview(placeAt(e));
-        });
-        this.map.addEventListener('pointermove', (e) => {
-            if (e.pointerId === this.dragPointer) {
+            if (e.pointerType === 'touch') {
+                touchStart = { x: e.clientX, y: e.clientY };
+            } else {
+                touchStart = null;
                 this.showPreview(placeAt(e));
             }
+        });
+        this.map.addEventListener('pointermove', (e) => {
+            if (e.pointerId !== this.dragPointer) {
+                return;
+            }
+            if (touchStart !== null) {
+                const across = Math.abs(e.clientX - touchStart.x);
+                const down = Math.abs(e.clientY - touchStart.y);
+                if (Math.max(across, down) <= TOUCH_SLOP) {
+                    return;
+                }
+                if (down > across) {
+                    // a swipe up or down, which is for scrolling the menu
+                    this.cancelPreview();
+                    return;
+                }
+                touchStart = null;
+            }
+            this.showPreview(placeAt(e));
         });
         this.map.addEventListener('pointerup', (e) => {
             if (e.pointerId === this.dragPointer) {
@@ -405,6 +436,20 @@ export class LocationPicker {
 
         for (const input of [this.latitudeInput, this.longitudeInput]) {
             input.addEventListener('change', apply);
+            // A coordinate is usually typed over, not edited, so the click or tap that brings the
+            // focus selects it, and typing replaces it (on a phone, without fiddling with the
+            // caret to clear the field first). A second click puts the caret as usual. This
+            // waits for the click because the browser puts the caret where the press landed
+            // after the focus comes, and Safari drops a selection made any sooner.
+            let hadFocus = false;
+            input.addEventListener('pointerdown', () => {
+                hadFocus = document.activeElement === input;
+            });
+            input.addEventListener('click', () => {
+                if (!hadFocus) {
+                    input.select();
+                }
+            });
             // Not every browser fires change on Enter in a number field
             input.addEventListener('keydown', (e) => {
                 if (e.key === 'Enter') {
@@ -436,6 +481,9 @@ export class LocationPicker {
                 (position) => {
                     setLocating(false);
                     this.pick(position.coords.latitude, position.coords.longitude);
+                    // the menu stays open, as it does for a place picked any other way, so say
+                    // that it worked (the next place picked clears this)
+                    this.status.textContent = 'Using your location';
                 },
                 (error) => {
                     setLocating(false);

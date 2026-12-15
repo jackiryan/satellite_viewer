@@ -3,7 +3,9 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <!--viewport-fit=cover: the scene fills the screen, under a phone's notch and rounded corners;
+        main.css keeps the controls clear of them (its "safe" variables)-->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="description" content="Sky View: the satellites, stars and planets over any place on Earth">
     <meta name="keywords"
         content="Three.js, WebGL, satellite visualization, 3D orbit viewer, immersive 3D, data visualization, NASA JPL, data scientist, data visualization developer, satellite tracking, space visualization, interactive space simulation, satellite orbits, WebGL shaders, 3D rendering, JavaScript, NASA developer, data science, satellite data, real-time 3D visualization, space technology">
@@ -267,18 +269,22 @@
                     </section>
                     <section class="drawer-section" aria-labelledby="location-coordinates-title">
                         <h2 id="location-coordinates-title" class="drawer-section-title">Coordinates</h2>
+                        <!-- No inputmode on these: "decimal" gives iOS's decimal keypad, which has
+                             no minus key, so no southern latitude or western longitude could be
+                             typed. A number field without one gets the keyboard's numbers and
+                             punctuation there, and Android's number pad, both with a minus. -->
                         <div class="location-coordinates">
                             <label class="location-field">
                                 <span class="location-field-label">Latitude</span>
                                 <input id="latitude-input" class="location-input" type="number" min="-90" max="90"
-                                    step="0.0001" inputmode="decimal" enterkeyhint="done" autocomplete="off"
+                                    step="0.0001" enterkeyhint="done" autocomplete="off"
                                     aria-describedby="latitude-hint">
                                 <span id="latitude-hint" class="location-field-hint">+ north, − south</span>
                             </label>
                             <label class="location-field">
                                 <span class="location-field-label">Longitude</span>
                                 <input id="longitude-input" class="location-input" type="number" min="-180" max="180"
-                                    step="0.0001" inputmode="decimal" enterkeyhint="done" autocomplete="off"
+                                    step="0.0001" enterkeyhint="done" autocomplete="off"
                                     aria-describedby="longitude-hint">
                                 <span id="longitude-hint" class="location-field-hint">+ east, − west</span>
                             </label>
@@ -349,48 +355,58 @@
                 <div id="speed-component">
                     <span>Simulation Speed</span>
                     <div id="speed-control" class="container-narrow">
-                        <svg id="minus" class="button-icon off" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                            <g id="minus-stroke" data-name="Layer_1">
-                                <g>
-                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
-                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                        <!-- skyview.js turns these two off (disabled, and the class "off") at the
+                             slowest and the fastest speed -->
+                        <button id="minus" class="button-icon off" type="button" aria-label="Slower" disabled>
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                                <g id="minus-stroke" data-name="Layer_1">
+                                    <g>
+                                        <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                        <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                    </g>
                                 </g>
-                            </g>
-                        </svg>
+                            </svg>
+                        </button>
                         <span id="speed-indicator">1 sec /s</span>
-                        <svg id="plus" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                            <g id="plus-stroke" data-name="Layer_1">
-                                <g>
-                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
-                                    <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
-                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                        <button id="plus" class="button-icon" type="button" aria-label="Faster">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                                <g id="plus-stroke" data-name="Layer_1">
+                                    <g>
+                                        <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                        <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
+                                        <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                    </g>
                                 </g>
-                            </g>
-                        </svg>
+                            </svg>
+                        </button>
                     </div>
                 </div>
 
                 <div id="jump-component">
                     <span>Jump Time</span>
                     <div id="jump-control" class="container-narrow">
-                        <svg id="hour-back" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                            <g data-name="Layer_1">
-                                <g>
-                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
-                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                        <button id="hour-back" class="button-icon" type="button" aria-label="Back an hour">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                                <g data-name="Layer_1">
+                                    <g>
+                                        <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                        <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                    </g>
                                 </g>
-                            </g>
-                        </svg>
+                            </svg>
+                        </button>
                         <span id="jump-indicator">1 hour</span>
-                        <svg id="hour-forward" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                            <g data-name="Layer_1">
-                                <g>
-                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
-                                    <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
-                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                        <button id="hour-forward" class="button-icon" type="button" aria-label="Forward an hour">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                                <g data-name="Layer_1">
+                                    <g>
+                                        <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                        <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
+                                        <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                    </g>
                                 </g>
-                            </g>
-                        </svg>
+                            </svg>
+                        </button>
                     </div>
                 </div>
 
@@ -400,21 +416,24 @@
                         aria-label="Go to a time, in your time zone">
                 </div>
 
-                <div id="real-time" class="menu-button off">Real-Time</div>
-                <div id="stars" class="menu-button">Hide Stars</div>
-                <div id="daylight" class="menu-button">Hide Daylight</div>
-                <div id="labels" class="menu-button">Hide Labels</div>
-                <div id="grid" class="menu-button">Show Grid</div>
-                <div id="show-all" class="menu-button">Show All</div>
-                <div id="hide-all" class="menu-button">Hide All</div>
+                <!-- "Real-Time" is off (disabled, and the class "off") while the page shows the
+                     real time, which it does to start with -->
+                <button id="real-time" class="menu-button off" type="button" disabled>Real-Time</button>
+                <button id="stars" class="menu-button" type="button">Hide Stars</button>
+                <button id="daylight" class="menu-button" type="button">Hide Daylight</button>
+                <button id="labels" class="menu-button" type="button">Hide Labels</button>
+                <button id="grid" class="menu-button" type="button">Show Grid</button>
+                <button id="show-all" class="menu-button" type="button">Show All</button>
+                <button id="hide-all" class="menu-button" type="button">Hide All</button>
             </nav>
-            <div class="menu-toggle">
-                <svg id="arrowicon-down" class="toggle" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 12">
+            <!-- The tab under the clock, which opens and closes the settings menu -->
+            <button class="menu-toggle" type="button" aria-label="Settings" aria-controls="settings-menu">
+                <svg id="arrowicon-down" class="toggle" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 12" aria-hidden="true">
                     <g id="arrowicon-down-stroke" data-name="Layer_1">
                         <path class="icon-stroke" d="M25.31,2.5l-11.41,7.38L2.5,2.5" />
                     </g>
                 </svg>
-            </div>
+            </button>
         </div>
     </header>
     <main>
@@ -422,8 +441,16 @@
         <!-- Names on the sky: the compass points on the horizon, the planets and the Moon
              (skyLabels.js) -->
         <div id="sky-labels" class="sky-labels" aria-hidden="true"></div>
-        <!-- Where the view is pointing, and a button that turns it back to the horizon -->
+        <!-- Where the view is pointing ("Facing S · 30° up"), which skyview.js writes here -->
         <div id="view-readout" class="view-readout" aria-live="off"></div>
+        <!-- Shown by skyview.js where the browser can't draw the sky, or can't run the
+             satellites' workers, instead of leaving a blank page or an empty sky unexplained -->
+        <div id="webgl-notice" class="page-notice" role="alert" hidden>
+            The sky can't be drawn here: this browser doesn't have WebGL 2, or it is turned off.
+        </div>
+        <div id="isolation-notice" class="page-notice" role="status" hidden>
+            Satellites can't be shown in this browser. Try opening the page in Safari or Chrome.
+        </div>
     </main>
 </body>
 

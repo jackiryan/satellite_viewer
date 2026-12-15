@@ -106,7 +106,18 @@ function init() {
     const canvas = document.querySelector('#webgl-canvas');
     camera = new THREE.PerspectiveCamera(70, canvas.clientWidth / Math.max(1, canvas.clientHeight), 0.0005, 1000);
 
-    renderer = new THREE.WebGLRenderer({ antialias: true, canvas });
+    // Without WebGL 2 there is nothing to draw with, and without cross-origin isolation (older
+    // iOS, many in-app browsers) no SharedArrayBuffer for the satellites' workers: say so, in
+    // the notices that skyview.html has ready, rather than leave a blank page or an empty sky
+    try {
+        renderer = new THREE.WebGLRenderer({ antialias: true, canvas });
+    } catch (error) {
+        document.getElementById('webgl-notice')?.removeAttribute('hidden');
+        throw error;
+    }
+    if (!window.crossOriginIsolated) {
+        document.getElementById('isolation-notice')?.removeAttribute('hidden');
+    }
     renderer.setClearColor(0x000000);
     // The same exposure as the satellites page, so the stars, the Moon and the Sun look the same
     // there and here. The sky and the ground adapt to the light with their own exposure

@@ -3,7 +3,9 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <!--viewport-fit=cover: the scene fills the screen, under a phone's notch and rounded corners;
+        main.css keeps the controls clear of them (its "safe" variables)-->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, viewport-fit=cover">
     <meta name="description" content="Satellite Viewer">
     <meta name="keywords"
         content="Three.js, WebGL, satellite visualization, 3D orbit viewer, immersive 3D, data visualization, NASA JPL, data scientist, data visualization developer, satellite tracking, space visualization, interactive space simulation, satellite orbits, WebGL shaders, 3D rendering, JavaScript, NASA developer, data science, satellite data, real-time 3D visualization, space technology">
@@ -236,70 +238,91 @@
                 <div id="speed-component">
                     <span>Simulation Speed</span>
                     <div id="speed-control" class="container-narrow">
-                        <svg id="minus" class="button-icon off" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                            <g id="minus-stroke" data-name="Layer_1">
-                                <g>
-                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
-                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                        <!-- viewer.js turns these two off (disabled, and the class "off") at the
+                             slowest and the fastest speed -->
+                        <button id="minus" class="button-icon off" type="button" aria-label="Slower" disabled>
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                                <g id="minus-stroke" data-name="Layer_1">
+                                    <g>
+                                        <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                        <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                    </g>
                                 </g>
-                            </g>
-                        </svg>
+                            </svg>
+                        </button>
                         <span id="speed-indicator">1 sec /s</span>
-                        <svg id="plus" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                            <g id="plus-stroke" data-name="Layer_1">
-                                <g>
-                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
-                                    <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
-                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                        <button id="plus" class="button-icon" type="button" aria-label="Faster">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                                <g id="plus-stroke" data-name="Layer_1">
+                                    <g>
+                                        <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                        <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
+                                        <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                    </g>
                                 </g>
-                            </g>
-                        </svg>
+                            </svg>
+                        </button>
                     </div>
                 </div>
 
                 <div id="jump-component">
                     <span>Jump Time</span>
                     <div id="jump-control" class="container-narrow">
-                        <svg id="day-back" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                            <g data-name="Layer_1">
-                                <g>
-                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
-                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                        <button id="day-back" class="button-icon" type="button" aria-label="Back a day">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                                <g data-name="Layer_1">
+                                    <g>
+                                        <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                        <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                    </g>
                                 </g>
-                            </g>
-                        </svg>
+                            </svg>
+                        </button>
                         <span id="jump-indicator">1 day</span>
-                        <svg id="day-forward" class="button-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-                            <g data-name="Layer_1">
-                                <g>
-                                    <circle class="icon-stroke" cx="12" cy="12" r="11" />
-                                    <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
-                                    <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                        <button id="day-forward" class="button-icon" type="button" aria-label="Forward a day">
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                                <g data-name="Layer_1">
+                                    <g>
+                                        <circle class="icon-stroke" cx="12" cy="12" r="11" />
+                                        <line class="icon-stroke" x1="12" y1="6.5" x2="12" y2="17.5" />
+                                        <line class="icon-stroke" x1="6.5" y1="12" x2="17.5" y2="12" />
+                                    </g>
                                 </g>
-                            </g>
-                        </svg>
+                            </svg>
+                        </button>
                     </div>
                 </div>
 
-                <div id="real-time" class="menu-button off">Real-Time</div>
-                <div id="stars" class="menu-button">Hide Stars</div>
-                <div id="sun" class="menu-button">Hide Sun</div>
-                <div id="clouds" class="menu-button">Hide Clouds</div>
-                <div id="sea-ice" class="menu-button">Hide Sea Ice</div>
-                <div id="show-all" class="menu-button">Show All</div>
-                <div id="hide-all" class="menu-button">Hide All</div>
+                <!-- "Real-Time" is off (disabled, and the class "off") while the page shows the
+                     real time, which it does to start with -->
+                <button id="real-time" class="menu-button off" type="button" disabled>Real-Time</button>
+                <button id="stars" class="menu-button" type="button">Hide Stars</button>
+                <button id="sun" class="menu-button" type="button">Hide Sun</button>
+                <button id="clouds" class="menu-button" type="button">Hide Clouds</button>
+                <button id="sea-ice" class="menu-button" type="button">Hide Sea Ice</button>
+                <button id="show-all" class="menu-button" type="button">Show All</button>
+                <button id="hide-all" class="menu-button" type="button">Hide All</button>
             </nav>
-            <div class="menu-toggle">
-                <svg id="arrowicon-down" class="toggle" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 12">
+            <!-- The tab under the clock, which opens and closes the settings menu -->
+            <button class="menu-toggle" type="button" aria-label="Settings" aria-controls="settings-menu">
+                <svg id="arrowicon-down" class="toggle" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 12" aria-hidden="true">
                     <g id="arrowicon-down-stroke" data-name="Layer_1">
                         <path class="icon-stroke" d="M25.31,2.5l-11.41,7.38L2.5,2.5" />
                     </g>
                 </svg>
-            </div>
+            </button>
         </div>
     </header>
     <main>
         <canvas id="webgl-canvas"></canvas>
+        <!-- Shown by viewer.js where the browser can't draw the globe, or can't run the
+             satellites' workers, instead of leaving a blank page or a bare globe unexplained -->
+        <div id="webgl-notice" class="page-notice" role="alert" hidden>
+            The globe can't be drawn here: this browser doesn't have WebGL 2, or it is turned off.
+        </div>
+        <div id="isolation-notice" class="page-notice" role="status" hidden>
+            Satellites can't be shown in this browser. Try opening the page in Safari or Chrome.
+        </div>
     </main>
 </body>
 

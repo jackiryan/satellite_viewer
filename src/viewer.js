@@ -54,7 +54,18 @@ function init() {
     camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 1, 1000);
 
     const canvas = document.querySelector('#webgl-canvas');
-    renderer = new THREE.WebGLRenderer({ antialias: true, canvas });
+    // Without WebGL 2 there is nothing to draw with, and without cross-origin isolation (older
+    // iOS, many in-app browsers) no SharedArrayBuffer for the satellites' workers: say so, in
+    // the notices that satellites.html has ready, rather than leave a blank page or a bare globe
+    try {
+        renderer = new THREE.WebGLRenderer({ antialias: true, canvas });
+    } catch (error) {
+        document.getElementById('webgl-notice')?.removeAttribute('hidden');
+        throw error;
+    }
+    if (!window.crossOriginIsolated) {
+        document.getElementById('isolation-notice')?.removeAttribute('hidden');
+    }
     renderer.setClearColor(0x000000);
     renderer.toneMapping = THREE.LinearToneMapping;
     renderer.toneMappingExposure = 1.3;

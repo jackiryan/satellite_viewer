@@ -18,6 +18,12 @@
     --spacing-narrow: 0.5rem;
     --spacing-xnarrow: 0.25rem;
     --header-height: 50px;
+    /* The parts of the screen's edges that a phone's rounded corners, notch or home indicator
+       cut into. They are only more than nothing on pages that ask for the whole screen with
+       viewport-fit=cover, as the satellites and sky view pages do. */
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 body {
@@ -27,8 +33,21 @@ body {
     color: var(--slate-50);
     overflow: hidden;
     background-color: var(--slate-950);
-    touch-action: manipulation;
+    /* The menus scroll, but nothing zooms: iOS ignores user-scalable=no, and a pinch or a double
+       tap on the header or a menu would otherwise zoom the whole page */
+    touch-action: pan-x pan-y;
     overscroll-behavior: none;
+    /* The page is all controls and labels over a scene: a long press shouldn't select their
+       text, or bring up iOS's callout. The fields that are typed in opt back in below. */
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+input,
+textarea {
+    -webkit-user-select: text;
+    user-select: text;
 }
 
 header {
@@ -36,6 +55,8 @@ header {
     background-color: var(--slate-950);
     border-bottom: var(--border-width) solid var(--slate-850);
     height: calc(var(--header-height) - var(--border-width));
+    /* in landscape, clear of the notch and the rounded corners */
+    padding: 0 var(--safe-right) 0 var(--safe-left);
 }
 
 #webgl-canvas {
@@ -44,6 +65,13 @@ header {
     height: 100%;
     display: block;
     z-index: -1;
+}
+
+/* Under a header (the satellites and sky view pages) the scene is the room below it, and no
+   more: at the full height it ran off the bottom of the screen by the height of the header, so
+   the page could scroll and the middle of the scene sat below the middle of what showed */
+header ~ main #webgl-canvas {
+    height: calc(100% - var(--header-height));
 }
 
 #webgl-canvas:focus {
@@ -166,6 +194,13 @@ a, button, input, select {
 .clock {
     text-align: right;
     padding-left: 0rem;
+    /* the least the settings menu under the clock can be to hold its widest row (the speed
+       and its buttons), and the sky view's "Go To Time" field: see .settings-menu */
+    --settings-width: 11rem;
+}
+
+.clock:has(.time-input) {
+    --settings-width: 16rem;
 }
 
 #clock-time {
@@ -270,11 +305,14 @@ a, button, input, select {
     z-index: 2;
 }
 
+/* A <button>, so what a button has of its own is taken off: its font, border and margins */
 .menu-button {
     border: none;
     background-color: var(--blue-600);
     color: var(--slate-50);
-    margin-right: 0rem;
+    margin: 0;
+    font: inherit;
+    font-weight: 700;
 }
 
 .menu-button.off {
@@ -283,11 +321,36 @@ a, button, input, select {
     pointer-events: none;
 }
 
+.menu-button:focus-visible,
+.menu-toggle:focus-visible,
+.button-icon:focus-visible {
+    outline: var(--border-width) solid var(--blue-250);
+    outline-offset: var(--border-thin);
+}
+
 .settings-menu {
     position: relative;
     bottom: 0px;
+    /* Over the search bar, the switch and the readout, which float over the bottom of the
+       scene on phones, where the menu reaches down to them: as the Satellites menu is. (That
+       menu and this one are never open together.) */
+    z-index: 3;
+    /* As wide as the clock it hangs from, or as wide as it needs to be (--settings-width) where
+       the clock is narrower than that: then it reaches out to the left of the clock. It must
+       not make the clock's frame any wider, which would push the rest of the header along, and
+       on phones off the screen, whenever the menu is open. Written with percentages, neither
+       of these counts toward the frame's width: the menu takes its width from the frame. */
     width: calc(100% - var(--spacing-narrow));
+    width: max(100% - var(--spacing-narrow), var(--settings-width));
+    margin-left: min(0px, 100% - var(--spacing-narrow) - var(--settings-width));
     left: calc(-1 * var(--border-width));
+    /* On a short screen (a phone on its side) the menu is as tall as the room under the header,
+       less its own padding and border (1rem and a bit), the tab below it (1.5rem) and a little
+       space under that (0.75rem), and scrolls */
+    max-height: calc(100vh - var(--header-height) - 3.25rem - var(--border-width));
+    max-height: calc(100dvh - var(--header-height) - 3.25rem - var(--border-width));
+    overflow-y: auto;
+    overscroll-behavior: contain;
     background-color: var(--slate-950);
     display: grid;
     border-left: var(--border-width) solid var(--slate-850);
@@ -300,7 +363,12 @@ a, button, input, select {
     -o-transition: .3s ease-in-out;
 }
 
+/* The tab under the clock that opens and closes the settings menu: a <button> */
 .menu-toggle {
+    padding: 0;
+    border: none;
+    color: inherit;
+    font: inherit;
     background-color: var(--slate-850);
     position: relative;
     bottom: 0px;
@@ -324,6 +392,14 @@ a, button, input, select {
     -webkit-transition: .3s ease-in-out; 
     -moz-transition: .3s ease-in-out; 
     -o-transition: .3s ease-in-out;
+}
+
+/* Under the open menu the tab is over what floats at the bottom of the scene, as the menu is,
+   and where the menu is wider than the clock it moves from the middle of the clock to the
+   middle of the menu */
+.settings-menu:not(.hidden) + .menu-toggle {
+    z-index: 3;
+    left: calc(50% - 1rem - max(0px, var(--settings-width) + var(--spacing-narrow) - 100%) / 2);
 }
 
 .hidden {
@@ -355,9 +431,20 @@ a, button, input, select {
     width: 50%;
 }
 
+/* The round minus and plus beside the speed and the jump: <button>s that are just their icon */
 .button-icon {
+    display: block;
     width: 24px;
-    height: auto;
+    height: 24px;
+    padding: 0;
+    border: none;
+    background: none;
+}
+
+.button-icon svg {
+    display: block;
+    width: 100%;
+    height: 100%;
 }
 
 .button-icon .icon-stroke {
@@ -372,6 +459,40 @@ a, button, input, select {
 .button-icon.off .icon-stroke {
     stroke: var(--slate-600);
     pointer-events: none;
+}
+
+/* Under a finger the settings menu's controls are at least 40px across, while looking as they
+   do under a mouse: the tab and the buttons take taps from a little beyond their edges, and
+   the icons are 40px buttons whose margins take back what that adds */
+@media (pointer: coarse) {
+    /* more below the tab than above it, where the open menu's last button is */
+    .menu-toggle::after {
+        content: '';
+        position: absolute;
+        inset: -0.375rem 0 -0.625rem;
+    }
+
+    /* the buttons are a gap apart, so each has half of it on either side, and is a little
+       taller to make up the rest */
+    .settings-menu .menu-button {
+        height: 2rem;
+        overflow: visible;
+    }
+
+    .settings-menu .menu-button::after {
+        content: '';
+        position: absolute;
+        inset: calc(-0.5 * var(--spacing-narrow)) 0;
+    }
+
+    .button-icon {
+        position: relative;
+        z-index: 2;
+        width: 2.5rem;
+        height: 2.5rem;
+        margin: calc(-1 * var(--spacing-narrow));
+        padding: var(--spacing-narrow);
+    }
 }
 
 .tooltip {
@@ -406,15 +527,16 @@ a, button, input, select {
  */
 .satellite-search {
     position: fixed;
-    left: 0.75rem;
-    bottom: calc(0.75rem + var(--keyboard-inset, 0px));
+    left: calc(0.75rem + var(--safe-left));
+    /* above the on-screen keyboard while it is up, and the home indicator when it isn't */
+    bottom: calc(0.75rem + max(var(--keyboard-inset, 0px), var(--safe-bottom)));
     /* Over the satellite tooltips, which are in <main> with a z-index of 1, but under the
        Satellites menu's backdrop, which has the same z-index and comes later in the page */
     z-index: 2;
     display: flex;
     flex-direction: column;
     gap: var(--spacing-narrow);
-    width: calc(100% - 1.5rem);
+    width: calc(100% - 1.5rem - var(--safe-left) - var(--safe-right));
 }
 
 .search-field {
@@ -599,6 +721,24 @@ a, button, input, select {
     }
 }
 
+/* Under a finger the field takes taps over its whole height, borders and all, and the x from
+   a little beyond its edges, so that each is 40px tall */
+@media (pointer: coarse) {
+    #search-input {
+        height: 2.5rem;
+    }
+
+    .search-clear {
+        position: relative;
+    }
+
+    .search-clear::after {
+        content: '';
+        position: absolute;
+        inset: -0.25rem;
+    }
+}
+
 /* In the header on wider screens */
 @media only screen and (min-width: 768px) {
     .satellite-search {
@@ -635,6 +775,12 @@ a, button, input, select {
 
     .search-option {
         height: 2.25rem;
+    }
+}
+
+@media only screen and (min-width: 768px) and (pointer: coarse) {
+    .search-option {
+        height: 2.5rem;
     }
 }
 
@@ -683,6 +829,19 @@ a, button, input, select {
 @media (hover: hover) {
     .group-toggle:not(:disabled):hover {
         background-color: var(--slate-700);
+    }
+}
+
+/* Under a finger the header's buttons take taps over the whole height of the header */
+@media (pointer: coarse) {
+    .group-toggle {
+        position: relative;
+    }
+
+    .group-toggle::after {
+        content: '';
+        position: absolute;
+        inset: -0.4375rem 0;
     }
 }
 
@@ -780,6 +939,8 @@ a, button, input, select {
     /* leave a band of backdrop below a long list, so there is always somewhere to tap */
     max-height: calc(100vh - var(--header-height) - 3rem);
     max-height: calc(100dvh - var(--header-height) - 3rem);
+    /* in landscape, its contents keep clear of the notch and the rounded corners */
+    padding: 0 var(--safe-right) 0 var(--safe-left);
     background-color: var(--slate-950);
     border-bottom: var(--border-width) solid var(--slate-850);
     box-shadow: 0 1rem 2rem rgba(0, 0, 0, 0.5);
@@ -842,6 +1003,20 @@ a, button, input, select {
     stroke: currentColor;
     stroke-width: 2px;
     stroke-linecap: round;
+}
+
+/* Under a finger it takes taps from a little beyond its edges: 40px across */
+@media (pointer: coarse) {
+    .drawer-close {
+        position: relative;
+    }
+
+    .drawer-close::after {
+        content: '';
+        position: absolute;
+        /* from inside its border */
+        inset: -0.1875rem;
+    }
 }
 
 /* Scrolls under the header when the lists are long */
@@ -996,9 +1171,13 @@ a, button, input, select {
         flex-shrink: 0;
     }
 
-    /* Beside the search bar, with room for everything in it */
+    /* Beside the search bar, with room for everything in it. The width is given as well as
+       the flex basis because the button is a container (see .group-toggle), which has no
+       width of its own for Safari to size the frame around it by: without it the frame came
+       out too narrow there, and the button ran over whatever is next in the header. */
     .group-toggle {
         flex: 0 0 12rem;
+        width: 12rem;
     }
 
     .group-drawer {
@@ -1008,6 +1187,7 @@ a, button, input, select {
         left: var(--spacing-narrow);
         right: auto;
         width: 22rem;
+        padding: 0;
         border: var(--border-width) solid var(--slate-850);
         border-top: none;
         border-radius: 0 0 0.5rem 0.5rem;
@@ -1066,6 +1246,14 @@ a, button, input, select {
 @container (min-width: 10.5rem) {
     .group-toggle-icon {
         display: block;
+    }
+}
+
+/* With less room than the icon and the count take side by side (the sky view's header on the
+   smallest phones), the count stands alone */
+@container (max-width: 3rem) {
+    .group-toggle-inner:has(.group-count-badge:not(:empty)) .group-toggle-icon {
+        display: none;
     }
 }
 
@@ -1133,7 +1321,7 @@ a, button, input, select {
     fill: currentColor;
 }
 
-/* Just the pin on phones */
+/* In the button only where the header has room for it (from 960px, below) */
 .location-toggle .location-label {
     display: none;
     min-width: 0;
@@ -1141,9 +1329,58 @@ a, button, input, select {
     text-overflow: ellipsis;
 }
 
-/* The map: the whole world, which is twice as wide as it is tall */
+/* Where the button is just the pin, the place is shown over the bottom of the scene instead,
+   so that there is always something on the page that says where the sky is seen from: just
+   above the readout of where the view is facing (.view-readout, further down), and looking
+   like it. Like the readout it is in the middle, or on phones at the right, above the search
+   bar, and lets taps and drags through to the sky. */
+@media only screen and (max-width: 959px) {
+    .location-toggle .location-label {
+        display: block;
+        position: fixed;
+        left: 50%;
+        /* the readout is 1.6875rem tall */
+        bottom: calc(0.75rem + var(--safe-bottom) + 1.6875rem + var(--spacing-xnarrow));
+        transform: translateX(-50%);
+        z-index: 1;
+        padding: var(--spacing-xnarrow) 0.75rem;
+        background-color: rgba(14, 17, 24, 0.72);
+        border: var(--border-thin) solid var(--slate-850);
+        border-radius: 0.5rem;
+        font-size: 0.8125rem;
+        font-weight: 400;
+        color: var(--slate-100);
+        pointer-events: none;
+    }
+}
+
+@media only screen and (max-width: 767px) {
+    .location-toggle .location-label {
+        left: auto;
+        right: calc(0.75rem + var(--safe-right));
+        bottom: calc(0.75rem + var(--safe-bottom) + 2.5rem + var(--spacing-narrow) + 0.25rem + 1.6875rem + var(--spacing-xnarrow));
+        transform: none;
+    }
+}
+
+/* in the readout's smaller type on the smallest phones */
+@media only screen and (max-width: 359px) {
+    .location-toggle .location-label {
+        padding: var(--spacing-xnarrow) var(--spacing-narrow);
+        font-size: 0.75rem;
+    }
+}
+
+/* The map: the whole world, which is twice as wide as it is tall. It is as wide as the menu
+   unless that would make it too tall for the screen, as on a phone on its side, where the menu
+   spans the screen and the map filled all of the menu that showed: the menu's header, the
+   map's title and the start of what comes after the map (11rem in all) always fit with it,
+   down to a map 6rem tall. Then it is narrower too, and sits in the middle. */
 .location-map {
     position: relative;
+    width: min(100%, 2 * max(6rem, 100vh - var(--header-height) - 11rem));
+    width: min(100%, 2 * max(6rem, 100dvh - var(--header-height) - 11rem));
+    margin: 0 auto;
     aspect-ratio: 2 / 1;
     overflow: hidden;
     border-radius: 0.5rem;
@@ -1152,8 +1389,9 @@ a, button, input, select {
     user-select: none;
     -webkit-user-select: none;
     -webkit-tap-highlight-color: transparent;
-    /* a drag on the map moves the marker rather than scrolling the menu */
-    touch-action: none;
+    /* a finger moving up or down on the map scrolls the menu; a tap picks a place, and so
+       does a drag that sets off sideways, which moves the marker (locationPicker.js) */
+    touch-action: pan-y;
 }
 
 .location-map:focus {
@@ -1235,13 +1473,12 @@ a, button, input, select {
     color: var(--slate-600);
 }
 
-/* Styled like the search bar */
-.location-input {
-    width: 100%;
+/* The fields that are typed in, styled like the search bar: the coordinates here, and "Go To
+   Time" in the sky view's settings menu (.time-input, further down) */
+.location-input,
+.time-input {
     min-width: 0;
-    height: 2.5rem;
     box-sizing: border-box;
-    padding: 0 0.75rem;
     background-color: var(--slate-950);
     border: var(--border-width) solid var(--slate-850);
     border-radius: 0.5rem;
@@ -1251,12 +1488,19 @@ a, button, input, select {
     /* 16px or more keeps iOS from zooming in when the input gets the focus */
     font-size: 1rem;
     transition: border-color 0.1s ease-out;
-    -moz-appearance: textfield;
-    appearance: textfield;
 }
 
-.location-input:focus {
+.location-input:focus,
+.time-input:focus {
     border-color: var(--slate-600);
+}
+
+.location-input {
+    width: 100%;
+    height: 2.5rem;
+    padding: 0 0.75rem;
+    -moz-appearance: textfield;
+    appearance: textfield;
 }
 
 .location-input:invalid {
@@ -1275,8 +1519,6 @@ a, button, input, select {
     width: 100%;
     height: 2.5rem;
     margin-top: 0.625rem;
-    font: inherit;
-    font-weight: 700;
     -webkit-tap-highlight-color: transparent;
 }
 
@@ -1306,6 +1548,8 @@ a, button, input, select {
 .location-credit a {
     color: inherit;
     text-decoration: underline;
+    /* links out of the page keep iOS's long-press menu, which the body turns off */
+    -webkit-touch-callout: default;
 }
 
 /* The places, as buttons like the satellite groups' */
@@ -1321,12 +1565,39 @@ a, button, input, select {
     white-space: nowrap;
 }
 
-/* On the smallest phones the pin gives up some of its room to the "Satellites" button */
-@media only screen and (max-width: 359px) {
-    .group-toggle.location-toggle {
-        flex-basis: 2.25rem;
-        width: 2.25rem;
+/* On phones the pin has to fit in the header between the "Satellites" button and the clock.
+   So that "Satellites" is never narrower than a finger (40px, where the pin used to leave it
+   24px), the two buttons stand closer together here, and on the narrower phones the pin is
+   40px too and the clock a size smaller than on the satellites page, which has no pin. (The
+   clock is as wide as its time or the indicators under it, whichever is wider, so on the
+   smallest phones both are smaller.) */
+@media only screen and (max-width: 420px) {
+    header:has(.location-frame) #group-toggle {
+        min-width: 2.5rem;
         margin: 0 var(--spacing-xnarrow);
+        padding: 0 var(--spacing-xnarrow);
+    }
+
+    .group-toggle.location-toggle {
+        margin: 0 var(--spacing-xnarrow);
+    }
+}
+
+@media only screen and (max-width: 389px) {
+    .group-toggle.location-toggle {
+        flex-basis: 2.5rem;
+        width: 2.5rem;
+    }
+
+    header:has(.location-frame) #clock-time {
+        font-size: 0.875rem;
+    }
+}
+
+@media only screen and (max-width: 359px) {
+    header:has(.location-frame) #clock-time,
+    header:has(.location-frame) .time-indicator {
+        font-size: 0.75rem;
     }
 }
 
@@ -1359,7 +1630,8 @@ a, button, input, select {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .location-input {
+    .location-input,
+    .time-input {
         transition: none;
     }
 }
@@ -1372,7 +1644,7 @@ a, button, input, select {
 .sky-labels {
     position: absolute;
     width: 100%;
-    height: 100%;
+    height: calc(100% - var(--header-height));
     overflow: hidden;
     /* over the canvas (z-index -1), under the satellite tooltips and the menus */
     z-index: 0;
@@ -1418,27 +1690,27 @@ a, button, input, select {
     letter-spacing: 0.02em;
 }
 
-/* Where the view is pointing ("Looking NE · 42° up"), and the button that turns it back to
-   the horizon. On phones it sits above the search bar, which floats at the bottom of the
-   screen; on wider screens the search bar is in the header, and it drops to the bottom. */
+/* Where the view is pointing ("Facing NE · 42° up"), which skyview.js writes into it. On
+   phones it sits above the search bar, which floats at the bottom of the screen; on wider
+   screens the search bar is in the header, and it drops to the bottom. */
 .view-readout {
     position: fixed;
     left: 50%;
-    bottom: calc(0.75rem + 2.5rem + var(--spacing-narrow));
+    bottom: calc(0.75rem + var(--safe-bottom) + 2.5rem + var(--spacing-narrow));
     transform: translateX(-50%);
     z-index: 1;
-    display: flex;
-    align-items: center;
-    gap: var(--spacing-narrow);
     max-width: calc(100% - 1.5rem);
     box-sizing: border-box;
-    padding: var(--spacing-xnarrow) var(--spacing-xnarrow) var(--spacing-xnarrow) 0.75rem;
+    padding: var(--spacing-xnarrow) 0.75rem;
     background-color: rgba(14, 17, 24, 0.72);
     border: var(--border-thin) solid var(--slate-850);
     border-radius: 0.5rem;
     font-size: 0.8125rem;
     color: var(--slate-100);
     white-space: nowrap;
+    /* should it ever be longer than its room, it is cut short rather than running out of it */
+    overflow: hidden;
+    text-overflow: ellipsis;
     pointer-events: none;
     user-select: none;
     -webkit-user-select: none;
@@ -1448,82 +1720,38 @@ a, button, input, select {
     display: none;
 }
 
-/* with no button beside the text, the padding is even all round */
-.view-readout:not(:has(button)) {
-    padding-right: 0.75rem;
-}
-
-.view-readout button {
-    height: 1.75rem;
-    padding: 0 var(--spacing-narrow);
-    border: none;
-    border-radius: 0.375rem;
-    background-color: var(--blue-600);
-    color: var(--slate-50);
-    font: inherit;
-    font-weight: 700;
-    cursor: pointer;
-    pointer-events: auto;
-    transition: background-color 0.1s ease-out;
-    -webkit-tap-highlight-color: transparent;
-}
-
-.view-readout button[hidden] {
-    display: none;
-}
-
-@media (hover: hover) {
-    .view-readout button:hover {
-        background-color: var(--blue-350);
-    }
-}
-
 @media only screen and (min-width: 768px) {
     .view-readout {
-        bottom: 0.75rem;
+        bottom: calc(0.75rem + var(--safe-bottom));
     }
 }
 
-/* "Go To Time" in the settings menu, styled like the search bar and the Location menu's fields */
+/* "Go To Time" in the settings menu: a field like the Location menu's (.location-input, which
+   has the rules they share). The field takes the menu's width rather than setting it, and the
+   menu is wide enough for a date and time (.clock's --settings-width). */
 #set-time-component {
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: stretch;
     gap: var(--spacing-xnarrow);
 }
 
 .time-input {
-    width: 100%;
-    max-width: 16rem;
-    min-width: 0;
+    width: 0;
+    min-width: 100%;
     height: 2.25rem;
-    box-sizing: border-box;
     padding: 0 var(--spacing-narrow);
-    background-color: var(--slate-950);
-    border: var(--border-width) solid var(--slate-850);
-    border-radius: 0.5rem;
-    outline: none;
-    color: var(--slate-50);
-    font: inherit;
-    /* 16px or more keeps iOS from zooming in when the input gets the focus */
-    font-size: 1rem;
     /* a light calendar icon and picker, to suit the dark menu */
     color-scheme: dark;
-    transition: border-color 0.1s ease-out;
-}
-
-.time-input:focus {
-    border-color: var(--slate-600);
 }
 
 .time-input::-webkit-calendar-picker-indicator {
     cursor: pointer;
 }
 
-@media (prefers-reduced-motion: reduce) {
-    .view-readout button,
+@media (pointer: coarse) {
     .time-input {
-        transition: none;
+        height: 2.5rem;
     }
 }
 
@@ -1543,6 +1771,42 @@ a, button, input, select {
     user-select: none;
 }
 
+/* On phones the settings tab under the clock is over the middle of the screen, or near it:
+   the notice sits below the tab rather than across it */
+@media only screen and (max-width: 767px) {
+    .sky-satellite-notice {
+        top: calc(var(--header-height) + 2rem);
+    }
+}
+
+/* Both pages: the notice that this browser can't draw the scene, or can't show the satellites
+   (the text is in the page; viewer.js and skyview.js show it). It looks like the notice above
+   and the tooltips, but it stays, so it sits lower, clear of the settings tab under the clock
+   and the frame rate panel in the corner. */
+.page-notice {
+    font-weight: 300;
+    background-color: rgba(239, 241, 244, 0.75);
+    color: var(--slate-950);
+    position: fixed;
+    top: calc(var(--header-height) + 3.75rem);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1;
+    width: max-content;
+    max-width: min(100% - 1.5rem, 24rem);
+    box-sizing: border-box;
+    padding: var(--spacing-narrow) 0.75rem;
+    border-radius: 3px;
+    font-size: 0.875rem;
+    line-height: 1.4;
+    text-align: center;
+    pointer-events: none;
+}
+
+.page-notice[hidden] {
+    display: none;
+}
+
 /**
  * Going between the globe and the sky view (viewSwitch.js, groundMarker.js)
  *
@@ -1556,9 +1820,9 @@ a, button, input, select {
  */
 .view-switch {
     position: fixed;
-    left: 0.75rem;
+    left: calc(0.75rem + var(--safe-left));
     /* just above the search bar, which floats at the bottom of the screen on phones */
-    bottom: calc(0.75rem + 2.5rem + var(--spacing-narrow));
+    bottom: calc(0.75rem + var(--safe-bottom) + 2.5rem + var(--spacing-narrow));
     /* as the search bar: over the tooltips, under the menus' backdrops and (coming before it
        in the page) under the search suggestions, which open upward over it */
     z-index: 2;
@@ -1610,6 +1874,28 @@ a, button, input, select {
 @media (hover: hover) {
     .view-switch-option:not([aria-current="page"]):hover {
         background-color: var(--slate-700);
+    }
+}
+
+/* Under a finger each half takes taps from the switch's border and a little beyond it, which
+   makes it 40px tall, and as wide when it is just an icon */
+@media (pointer: coarse) {
+    .view-switch-option {
+        position: relative;
+    }
+
+    .view-switch-option::after {
+        content: '';
+        position: absolute;
+        inset: -0.4375rem -0.0625rem;
+    }
+
+    .view-switch-option:first-child::after {
+        left: -0.4375rem;
+    }
+
+    .view-switch-option:last-child::after {
+        right: -0.4375rem;
     }
 }
 
@@ -1754,10 +2040,20 @@ a, button, input, select {
     width: 100%;
     height: 2.25rem;
     padding: 0 0.75rem;
-    font: inherit;
-    font-weight: 700;
     white-space: nowrap;
     -webkit-tap-highlight-color: transparent;
+}
+
+/* Under a finger the x takes taps from the card's edge to the button below it, and the button
+   is 40px tall */
+@media (pointer: coarse) {
+    .search-clear.ground-card-close::after {
+        inset: -0.375rem;
+    }
+
+    .menu-button.ground-card-view {
+        height: 2.5rem;
+    }
 }
 
 /* On phones the sky view's readout ("Facing S · 30° up") moves from the middle to the right, to
@@ -1765,15 +2061,17 @@ a, button, input, select {
 @media only screen and (max-width: 767px) {
     .view-readout {
         left: auto;
-        right: 0.75rem;
+        right: calc(0.75rem + var(--safe-right));
         /* in line with the middle of the switch, which is a little taller */
-        bottom: calc(0.75rem + 2.5rem + var(--spacing-narrow) + 0.25rem);
+        bottom: calc(0.75rem + var(--safe-bottom) + 2.5rem + var(--spacing-narrow) + 0.25rem);
         transform: none;
-        max-width: calc(100% - 1.5rem - 7.5rem);
+        max-width: calc(100% - 1.5rem - 7.5rem - var(--safe-left) - var(--safe-right));
     }
 }
 
-/* On the smallest phones there isn't room for the words beside the readout: just the icons */
+/* On the smallest phones there isn't room for the words beside the readout: just the icons.
+   The readout has the room that leaves, in smaller type, which is just enough for its longest
+   ("Facing NNW · at the horizon", which ran off the side of the screen). */
 @media only screen and (max-width: 359px) {
     .view-switch-option {
         padding: 0 0.4375rem;
@@ -1786,13 +2084,19 @@ a, button, input, select {
     .view-switch-label {
         display: none;
     }
+
+    .view-readout {
+        max-width: calc(100% - 1.5rem - 5.125rem - var(--safe-left) - var(--safe-right));
+        padding: var(--spacing-xnarrow) var(--spacing-narrow);
+        font-size: 0.75rem;
+    }
 }
 
 /* With the search bar in the header, the switch drops to the bottom corner, and has room for
    the icons as well as the words */
 @media only screen and (min-width: 768px) {
     .view-switch {
-        bottom: 0.75rem;
+        bottom: calc(0.75rem + var(--safe-bottom));
     }
 
     .view-switch-icon {
