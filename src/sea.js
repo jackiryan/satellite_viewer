@@ -13,7 +13,8 @@
  * are spread evenly over the octaves between the longest and the shortest, and every wave is
  * as steep as every other, which is roughly how a real sea shares out its roughness: so the
  * long ones are tall and slow, and the short ones a ripple. A wave's height along its way is
- * exp(sin(phase) - 1) rather than a plain sine: a narrow crest and a wide trough.
+ * exp(sin(phase) - 1) rather than a plain sine, a narrow crest and a wide trough, but for the
+ * shortest of them (CRESTED_WAVE_COUNT).
  *
  * The waves run on the wall clock, not the page's clock (which can run at an hour a second),
  * and repeat exactly every WAVE_LOOP seconds: each wave's frequency is rounded to a whole
@@ -33,10 +34,11 @@ export const SEA = {
     // 0.06 a rough sea, dark toward the horizon, its glitter spread wide.
     roughness: 0.022,
     // The way the waves travel toward (degrees from north through east), and how far either
-    // side of it (degrees) the shortest of them stray. The longest keep close to it. A wider
-    // spread makes a choppier, less regular sea.
+    // side of it (degrees) the shortest of them stray. The longest keep within a fifth of that
+    // of it. A wider spread makes a choppier, less regular sea; a narrow one, long straight
+    // lines of ripples.
     heading: 250,
-    spread: 70,
+    spread: 110,
     // How fast the waves move, against real waves of their length: 1 is true to life, 0.5
     // half speed, 0 a still sea.
     speed: 1,
@@ -70,6 +72,10 @@ export const WAVE_COUNT_MOBILE = 12;
 // How many of those, the longest, raise the sea into shapes, where the waves are drawn as
 // shapes (all but phones and Safari): the rest are a few centimeters high at most
 export const SHAPED_WAVE_COUNT = 8;
+// How many of them, the longest, have narrow crests (exp(sin(phase) - 1)) on every device:
+// the shorter ones are plain sines, as steep. A ripple a few pixels long with a narrow crest
+// is a thin bright line on the screen, and a few such lines crossing make a net of diamonds.
+export const CRESTED_WAVE_COUNT = 8;
 
 // The acceleration of gravity (m/s2), which sets how fast waves run
 const GRAVITY = 9.81;
@@ -94,13 +100,15 @@ function scatter(i) {
  * frequency: how fast its phase turns (radians per s): a whole number of turns in WAVE_LOOP
  * height: of its crests above its troughs (m), nearly: the surface is the sum over the waves of
  *     height * exp(sin(east * x + north * y - frequency * t) - 1)
- * x and y in meters east and north, and its mean square slope is `roughness`. They come
+ * x and y in meters east and north (or a sine as steep, for those after CRESTED_WAVE_COUNT),
+ * and its mean square slope is `roughness`. They come
  * longest first.
  *
- * The waves go in pairs of nearly one length that cross at a shallow angle. Two such trains
- * together make crests of a few wavelengths' length that come and go, as the crests of real
- * waves do, where one train alone is straight lines to the horizon. The more of them there
- * are, the less the pattern they make together repeats: 32 make a sea, 12 still show a net. */
+ * No two waves are much alike: each is a little longer or shorter than an even spread of the
+ * lengths would make it, and heads its own way, scattered about the heading. Two waves of
+ * nearly one length crossing at a set angle make a regular net of diamonds that shows across
+ * the whole sea; many unlike waves make crests that come and go, as the crests of real waves
+ * do. The more there are, the less the pattern repeats. */
 export function seaWaves(count, {
     longestWave = SEA.longestWave, shortestWave = SEA.shortestWave, roughness = SEA.roughness,
     heading = SEA.heading, spread = SEA.spread, speed = SEA.speed
@@ -109,23 +117,18 @@ export function seaWaves(count, {
     // every wave as steep as the others: each has a mean square slope of CREST_SLOPE times
     // the square of (height * wave number)
     const steepness = Math.sqrt(roughness / (count * CREST_SLOPE));
-    const pairs = Math.ceil(count / 2);
     for (let i = 0; i < count; i++) {
-        const pair = Math.floor(i / 2);
-        const second = i % 2 === 1;
         // lengths evenly spread over the octaves from the longest to the shortest, those in
-        // between nudged so that no two are a simple multiple of each other, and the second
-        // of a pair an eighth to a fifth shorter than the first (two trains of one length
-        // crossing make a regular net of diamonds over the whole sea)
-        const nudge = pair === 0 || pair === pairs - 1 ? 0 : 0.5 * (scatter(pair) - 0.5);
-        const along = pairs > 1 ? (pair + nudge) / (pairs - 1) : 0;
-        const length = longestWave * (shortestWave / longestWave) ** along * (second ? 0.78 + 0.1 * scatter(pair + 3 * pairs) : 1);
+        // between nudged up to 0.4 of the step between them either way, so that no two are a
+        // simple multiple of each other and the steps are uneven
+        const nudge = i === 0 || i === count - 1 ? 0 : 0.8 * (scatter(i) - 0.5);
+        const along = count > 1 ? (i + nudge) / (count - 1) : 0;
+        const length = longestWave * (shortestWave / longestWave) ** along;
         const number = 2 * Math.PI / length;
-        // the pairs to one side of the heading and the other in turn, the short ones further;
-        // the two of a pair cross at 24 to 60 degrees
-        const side = (pair % 2 === 0 ? 1 : -1) * scatter(pair + pairs);
-        const crossing = (12 + 18 * scatter(pair + 2 * pairs)) * (second ? 1 : -1);
-        const direction = (heading + spread * side * (0.3 + 0.7 * along) + crossing) * Math.PI / 180;
+        // scattered either side of the heading, the long ones within a fifth of the spread
+        // and the short ones over all of it, as the wind's ripples run more ways than the swell
+        const side = 2 * scatter(i + count) - 1;
+        const direction = (heading + spread * side * (0.2 + 0.8 * along)) * Math.PI / 180;
         // deep water: frequency^2 = gravity * wave number
         const turns = Math.sqrt(GRAVITY * number) * speed * WAVE_LOOP / (2 * Math.PI);
         waves[i * 4] = number * Math.sin(direction);

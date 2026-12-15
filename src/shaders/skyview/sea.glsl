@@ -41,6 +41,12 @@
 #ifndef SEA_WAVES
 #define SEA_WAVES 12
 #endif
+// How many of them, the longest, have narrow crests; the rest are sines (CRESTED_WAVE_COUNT in
+// sea.js). A ripple only a few pixels long with a narrow crest draws a thin bright line, and a
+// few such lines crossing draw a net of diamonds.
+#ifndef SEA_CRESTED_WAVES
+#define SEA_CRESTED_WAVES 8
+#endif
 
 uniform sampler2D terrainWater;   // how much of each pixel of the land's picture is sea (Observer.land)
 uniform float seaInView;          // 1 where that picture has sea in it, 0 where there is none to look for
@@ -62,6 +68,9 @@ const float WAVE_FILTER = 0.6;
 // The mean square slope of a wave of the shape drawn (seaLight), whose height is
 // exp(sin(phase) - 1) times its `height`, for a wave vector of length 1: CREST_SLOPE in sea.js
 const float CREST_SLOPE = 0.1076;
+// The slope of a sine as steep as that, against its height times its wave number:
+// sqrt(2 CREST_SLOPE), a sine's mean square slope being half its steepest
+const float SINE_SLOPE = 0.46396;
 // How far each wave carries the shorter ones along with it, in heights of the wave
 const float WAVE_DRAG = 1.5;
 // The share of light that water mirrors when it falls square on
@@ -259,9 +268,10 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
         vec4 wave = seaWaves[i];
         float keep = waveKeep(wave.xy, ahead, along, across);
         float phase = dot(wave.xy, place) - wave.z * seaTime;
-        // the height is exp(sin(phase) - 1): this is its slope along the wave
+        // the height is exp(sin(phase) - 1), or a sine for the short ones: this is its slope
+        // along the wave
         float crest = exp(sin(phase) - 1.0);
-        float steep = wave.w * keep * crest * cos(phase);
+        float steep = wave.w * keep * cos(phase) * (i < SEA_CRESTED_WAVES ? crest : SINE_SLOPE);
 #ifdef SEA_SHAPED
         if (i < SEA_SHAPED_WAVES) {
             height += wave.w * keep * (crest - CREST_MEAN);
