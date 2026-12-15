@@ -265,7 +265,9 @@ void main() {
         // of the land's shadow
         vec3 direct = vec3(0.0);
         if (daylight > 0.5 && muSun > -SUN_RADIUS) {
-            direct = sunlight * (smoothstep(-SUN_RADIUS, SUN_RADIUS, muSun) * sunReaches(range, turns, row, muSun));
+            // (the light of the part of the disk still above the level sea, which has crossed
+            // the air along the horizon)
+            direct = exp(-extinction(sunColumns)) * (smoothstep(-SUN_RADIUS, SUN_RADIUS, muSun) * sunReaches(range, turns, row, muSun));
         }
         color = mix(color, seaLight(dir, vec2(east, north), seaRange, grazing, pixelAngle, up, muSun, direct, skylight), sea);
     }

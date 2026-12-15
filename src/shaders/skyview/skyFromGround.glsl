@@ -31,6 +31,28 @@ uniform vec3 observerUp;   // the zenith at the observer, in the scene
 uniform float skySaturation; // saturation of the air's light about its luminance (skyDome.js)
 uniform float sunlitAir;   // 1 while sunlight reaches any of the air that is seen, 0 deep in the night, when the shaders skip adding it up (skyDome.js)
 
+// The renderer's exposure, applied after the shaders' own colors (as the screen shows them,
+// 1 being full, once multiplied by it)
+float toneMappingScale() {
+#ifdef TONE_MAPPING
+    return toneMappingExposure;
+#else
+    return 1.0;
+#endif
+}
+
+// How bright each channel looks (Rec. 709 luminance)
+const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+
+// How near white a light is, 0 to 1: 1 where its weakest channel is at least half its
+// strongest (sunlight from about 12 degrees up, after the air: 1, 0.79, 0.49), 0 where it is
+// a fifth or less (the Sun below about 5 degrees: 1, 0.61, 0.22 there; 1, 0.29, 0.02 at 1)
+float lightWhiteness(vec3 light) {
+    float strongest = max(max(light.r, light.g), light.b);
+    float weakest = min(min(light.r, light.g), light.b);
+    return smoothstep(0.2, 0.5, weakest / max(strongest, 1e-6));
+}
+
 // Sunlight scattered toward an observer at `origin` (on the ground) along dir, which must point
 // at or above the horizon, in radiance units (a white Lambertian surface under the overhead sun
 // is 1), with the multiple-scattering boost; and in `transmittance`, the fraction of the light
@@ -77,7 +99,7 @@ vec3 skyFromGround(vec3 origin, vec3 dir, out vec3 transmittance) {
     }
     transmittance = prevT;
     vec3 color = inscatter * sunColor * (1.0 + multipleScattering * (1.0 - transmittance));
-    float luminance = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    float luminance = dot(color, LUMA);
     return max(mix(vec3(luminance), color, skySaturation), 0.0);
 }
 
@@ -89,14 +111,14 @@ const float HIGHLIGHT_KNEE = 0.6;
 // past full the others rise toward it, so the bright sky around the Sun and along the horizon
 // turns white, as it looks to the eye, rather than the flat cyan that clipping each channel on
 // its own gives, and it still brightens toward the Sun rather than stopping in a flat patch of
-// white. color is the sky's light after the sky's exposure; the renderer's exposure, applied
-// after this, is taken into account.
+// white. Light deep in a warm color, as around the Sun as it sets, goes only part of the way
+// (SKY_DEEP_WHITE), to a pale orange, so the sky there stays the color of the low Sun in it;
+// the day's blue sky, and the sky around the Sun from about 12 degrees up, go all the way.
+// color is the sky's light after the sky's exposure; the renderer's exposure, applied after
+// this, is taken into account.
+const float SKY_DEEP_WHITE = 0.35;
 vec3 skyHighlights(vec3 color) {
-#ifdef TONE_MAPPING
-    float scale = toneMappingExposure;
-#else
-    float scale = 1.0;
-#endif
+    float scale = toneMappingScale();
     vec3 shown = color * scale;
     float peak = max(max(shown.r, shown.g), shown.b);
     if (peak <= HIGHLIGHT_KNEE) {
@@ -104,7 +126,8 @@ vec3 skyHighlights(vec3 color) {
     }
     float over = (peak - HIGHLIGHT_KNEE) / (1.0 - HIGHLIGHT_KNEE);
     float eased = HIGHLIGHT_KNEE + (1.0 - HIGHLIGHT_KNEE) * over / (1.0 + over);
-    float white = 1.0 - 1.0 / max(peak, 1.0);
+    float deep = (1.0 - lightWhiteness(shown)) * smoothstep(0.0, 0.2, (shown.r - shown.b) / peak);
+    float white = (1.0 - 1.0 / max(peak, 1.0)) * mix(1.0, SKY_DEEP_WHITE, deep);
     return eased * mix(shown / peak, vec3(1.0), white) / scale;
 }
 
@@ -112,20 +135,35 @@ vec3 skyHighlights(vec3 color) {
 // The Sun's glitter on the sea runs to a thousand times what the screen can show; at 0.4, ten
 // times that room fills three quarters of it, a hundred times nine tenths.
 const float HIGHLIGHT_SPREAD = 0.4;
+// Light added by addHighlight goes white when it is near white itself, bright in every color,
+// as the eye sees the midday Sun, its glare and its glitter (lightWhiteness); and as its
+// brightness (luminance) goes up to WHITE_LIGHT times what the screen can show. The setting
+// Sun, whose blue and much of whose green the air has taken out, keeps its orange however far
+// its red goes past full, as it does to the eye, rather than turning white where each channel
+// is cut off on its own.
+const float WHITE_LIGHT = 100.0;
 
-// Adds light far brighter than the screen can show (the Sun's glitter on the sea) to
-// a color already brought within it (skyHighlights): each channel fills the room left above
-// the color, as it is where the light is faint and nearing full over a few powers of ten, so
-// the light keeps its color where it is faint and the glitter's blobs keep their shading,
-// rather than stopping flat at full. The renderer's exposure, applied after this, is taken
-// into account.
+// Adds light far brighter than the screen can show (the Sun's disk, its glitter on the sea)
+// to a color already brought within it (skyHighlights), so that the light keeps its shading,
+// nearing full over a few powers of ten rather than stopping flat at it. The light can go two
+// ways at once: keeping its color, the brightest channel of the sum filling the room left
+// above the color, and the rest kept in step with it; and going white, each channel filling
+// its own room. It goes the second way the whiter and the brighter it is.
+// The renderer's exposure, applied after this, is taken into account.
 vec3 addHighlight(vec3 color, vec3 light) {
-#ifdef TONE_MAPPING
-    float scale = toneMappingExposure;
-#else
-    float scale = 1.0;
-#endif
-    vec3 room = max(1.0 - color * scale, 1e-4);
-    vec3 fill = 1.0 - pow(1.0 + max(light, 0.0) * scale / (room * HIGHLIGHT_SPREAD), vec3(-HIGHLIGHT_SPREAD));
-    return color + room * fill / scale;
+    float scale = toneMappingScale();
+    vec3 shown = color * scale;
+    vec3 lit = max(light, 0.0) * scale;
+    // each channel to its own full: white
+    vec3 room = max(1.0 - shown, 1e-4);
+    vec3 white = shown + room * (1.0 - pow(1.0 + lit / (room * HIGHLIGHT_SPREAD), vec3(-HIGHLIGHT_SPREAD)));
+    // the sum kept in its color: only its brightest channel nears full
+    vec3 total = shown + lit;
+    float base = max(max(shown.r, shown.g), shown.b);
+    float peak = max(max(total.r, total.g), total.b);
+    float top = max(1.0 - base, 1e-4);
+    float eased = base + top * (1.0 - pow(1.0 + (peak - base) / (top * HIGHLIGHT_SPREAD), -HIGHLIGHT_SPREAD));
+    vec3 kept = total * (eased / max(peak, 1e-6));
+    float whiten = max(lightWhiteness(lit), clamp(log(max(dot(lit, LUMA), 1.0)) / log(WHITE_LIGHT), 0.0, 1.0));
+    return mix(kept, white, whiten) / scale;
 }

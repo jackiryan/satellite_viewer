@@ -290,21 +290,46 @@ float seaSurfaceRange(float mu, vec2 heading, float flatRange, float grazing, fl
 }
 #endif
 
+// How much of the water the waves in front hide, seen from (or lit from) a direction cosTheta
+// from straight up off the level sea, for faces leaning every way by `rough` (their mean
+// square slope): Smith's Lambda, of which the share left showing is 1 / (1 + Lambda). Nothing
+// hidden from high up, more the lower the line, and all of it from level. This is Walter et
+// al.'s (2007) close fit to it for Beckmann's spread of slopes.
+float seaHidden(float cosTheta, float rough) {
+    float c = clamp(cosTheta, 1e-4, 1.0);
+    float a = c / (sqrt(rough) * sqrt(1.0 - c * c));
+    if (a >= 1.6) {
+        return 0.0;
+    }
+    return (1.0 - 1.259 * a + 0.396 * a * a) / (3.535 * a + 2.181 * a * a);
+}
+
 // The light of a small source (the Sun, the Moon) toward toLight that the sea sends along
 // dir, as a multiple of what a white surface square to the source would: the share of the
 // water's faces that are turned to mirror the source to the eye (the faces lean every way,
 // by `rough`, their mean square slope, about `normal`), times how much water mirrors at that
-// angle. cosView is the cosine of the angle between the line of sight and the faces seen.
-float seaGlint(vec3 dir, vec3 toLight, vec3 normal, float rough, float cosView) {
+// angle (Fresnel's, for the angle on the face itself), times the share of those faces that
+// are both lit and seen past the waves in front (Smith's, for the two at once, about the
+// level sea, `up`: the waves drawn and the ripples within them shade one another as the one
+// field of slopes they are, rather than a wave's back going dark all at once where it turns
+// from the Sun). This is the Cox and Munk (1954) sun glitter: low, the faces that would mirror
+// the Sun are mostly in the shadow of the waves in front of them, or hidden behind them, so a
+// setting Sun's path dims and narrows as it nears the horizon, and goes out as the Sun
+// reaches it.
+float seaGlint(vec3 dir, vec3 toLight, vec3 normal, vec3 up, float rough) {
     vec3 halfway = normalize(toLight - dir);
     float turned = dot(normal, halfway);
+    float cosView = dot(normal, -dir);
     if (turned <= 0.0) {
         return 0.0;
     }
     float turned2 = turned * turned;
     float faces = exp((turned2 - 1.0) / (turned2 * rough)) / (rough * turned2 * turned2);
     float mirror = WATER_MIRROR + (1.0 - WATER_MIRROR) * pow(1.0 - max(dot(-dir, halfway), 0.0), 5.0);
-    return mirror * faces / (4.0 * cosView);
+    float shown = 1.0 / (1.0 + seaHidden(dot(up, toLight), rough) + seaHidden(dot(up, -dir), rough));
+    // (a face drawn turned from the eye, which the waves' filtering can leave, fades out
+    // rather than going dark at once)
+    return mirror * faces * shown * smoothstep(0.0, 0.05, cosView) / (4.0 * max(cosView, 0.05));
 }
 
 /* The sea's light toward the eye, as the screen shows it (after the sky's exposure), before
@@ -434,13 +459,13 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     // sky (skyDomeFragment.glsl), so a low Sun's path keeps its color
     vec3 glitter = vec3(0.0);
     if (sunlight != vec3(0.0)) {
-        glitter = sunlight * sunColor * seaGlint(dir, sunDirection, normal, rough, cosView);
+        glitter = sunlight * sunColor * seaGlint(dir, sunDirection, normal, up, rough);
     }
     if (moonlight > 0.0) {
         float muMoon = dot(moonDirection, up);
         if (muMoon > 0.0) {
             glitter += moonlight * exp(-extinction(airColumnsAt(0.0, muMoon)))
-                     * seaGlint(dir, moonDirection, normal, rough, cosView);
+                     * seaGlint(dir, moonDirection, normal, up, rough);
         }
     }
     return addHighlight(shown, glitter * skyExposure);

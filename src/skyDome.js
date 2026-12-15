@@ -36,6 +36,7 @@ import { EYE_HEIGHT } from './terrainHorizon.js';
 import { ROW_SPREAD, NEAREST, FARTHEST, SHADOW_SECTORS, panoramaRowScale } from './terrainPanorama.js';
 import { mobileAndSafariCheck } from './device.js';
 import { prefersReducedMotion } from './motion.js';
+import { refraction, flattening } from './refraction.js';
 import {
     SEA, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CRESTED_WAVE_COUNT, RIPPLE_OCTAVES,
     seaWaves, waveShare, rippleOctaves, rippleDrift, seaTime, moonPhaseLight
@@ -212,6 +213,7 @@ export class SkyDome {
                 ...this.uniforms,
                 starVisibility: new THREE.Uniform(0),
                 sunAngularRadius: new THREE.Uniform(this.parameters.sunAngularRadius),
+                sunFlattening: new THREE.Uniform(1),
                 // center and radius (scene units) of the Moon, which can cover the Sun
                 moonSphere: new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0))
             },
@@ -339,8 +341,23 @@ export class SkyDome {
         this.groundMaterial.uniforms.observerNorth.value.copy(observer.north);
         this.groundMaterial.uniforms.observerEast.value.copy(observer.east);
         this.groundMaterial.uniforms.horizonProfile.value = observer.horizonTexture;
-        this.updateLand(observer, sunDirection);
-        this.uniforms.sunDirection.value.copy(sunDirection);
+        // The Sun as it is seen, lifted by the air (refraction.js): it is drawn there, lights
+        // the land and the sea from there and is mirrored from there, and is squashed up and
+        // down. (The sky's light is reckoned from there too, which moves its glow a little
+        // way with the Sun, by at most three quarters of a degree, and not at all below -3.)
+        const seen = this.uniforms.sunDirection.value;
+        const altitude = Math.asin(Math.min(Math.max(sunDirection.dot(observer.up), -1), 1)) * 180 / Math.PI;
+        const lift = refraction(altitude) * Math.PI / 180;
+        seen.copy(sunDirection).addScaledVector(observer.up, -sunDirection.dot(observer.up));
+        if (lift > 0 && seen.lengthSq() > 1e-12) {
+            seen.normalize();
+            const angle = (altitude * Math.PI / 180) + lift;
+            seen.multiplyScalar(Math.cos(angle)).addScaledVector(observer.up, Math.sin(angle));
+        } else {
+            seen.copy(sunDirection);
+        }
+        this.skyMaterial.uniforms.sunFlattening.value = flattening(altitude);
+        this.updateLand(observer, seen);
         this.uniforms.skyExposure.value = skyExposure(this.daylight ? sunAltitude : -90) / rendererExposure;
         this.skyMaterial.uniforms.starVisibility.value = starVisibility(sunAltitude);
         this.uniforms.sunlitAir.value = this.daylight && sunAltitude > DARK_AIR_ALTITUDE ? 1 : 0;
