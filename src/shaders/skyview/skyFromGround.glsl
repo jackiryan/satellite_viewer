@@ -81,11 +81,16 @@ vec3 skyFromGround(vec3 origin, vec3 dir, out vec3 transmittance) {
     return max(mix(vec3(luminance), color, skySaturation), 0.0);
 }
 
+// The sky's highlights ease off from this share of what the screen can show (skyHighlights)
+const float HIGHLIGHT_KNEE = 0.6;
+
 // Brings colors of the sky that would go past what the screen can show back within it: the
-// brightest channel stops at full and the others rise toward it, so the bright sky around the
-// Sun and along the horizon turns white, as it looks to the eye, rather than the flat cyan that
-// clipping each channel on its own gives. color is the sky's light after the sky's exposure; the
-// renderer's exposure, applied after this, is taken into account.
+// brightest channel eases off above HIGHLIGHT_KNEE and only nears full, and as the light goes
+// past full the others rise toward it, so the bright sky around the Sun and along the horizon
+// turns white, as it looks to the eye, rather than the flat cyan that clipping each channel on
+// its own gives, and it still brightens toward the Sun rather than stopping in a flat patch of
+// white. color is the sky's light after the sky's exposure; the renderer's exposure, applied
+// after this, is taken into account.
 vec3 skyHighlights(vec3 color) {
 #ifdef TONE_MAPPING
     float scale = toneMappingExposure;
@@ -93,6 +98,34 @@ vec3 skyHighlights(vec3 color) {
     float scale = 1.0;
 #endif
     vec3 shown = color * scale;
-    float peak = max(max(max(shown.r, shown.g), shown.b), 1.0);
-    return (shown / (peak * peak) + (1.0 - 1.0 / peak)) / scale;
+    float peak = max(max(shown.r, shown.g), shown.b);
+    if (peak <= HIGHLIGHT_KNEE) {
+        return color;
+    }
+    float over = (peak - HIGHLIGHT_KNEE) / (1.0 - HIGHLIGHT_KNEE);
+    float eased = HIGHLIGHT_KNEE + (1.0 - HIGHLIGHT_KNEE) * over / (1.0 + over);
+    float white = 1.0 - 1.0 / max(peak, 1.0);
+    return eased * mix(shown / peak, vec3(1.0), white) / scale;
+}
+
+// How slowly light added by addHighlight nears full: the smaller, the more of its range shows.
+// The Sun's glitter on the sea runs to a thousand times what the screen can show; at 0.4, ten
+// times that room fills three quarters of it, a hundred times nine tenths.
+const float HIGHLIGHT_SPREAD = 0.4;
+
+// Adds light far brighter than the screen can show (the Sun's glitter on the sea) to
+// a color already brought within it (skyHighlights): each channel fills the room left above
+// the color, as it is where the light is faint and nearing full over a few powers of ten, so
+// the light keeps its color where it is faint and the glitter's blobs keep their shading,
+// rather than stopping flat at full. The renderer's exposure, applied after this, is taken
+// into account.
+vec3 addHighlight(vec3 color, vec3 light) {
+#ifdef TONE_MAPPING
+    float scale = toneMappingExposure;
+#else
+    float scale = 1.0;
+#endif
+    vec3 room = max(1.0 - color * scale, 1e-4);
+    vec3 fill = 1.0 - pow(1.0 + max(light, 0.0) * scale / (room * HIGHLIGHT_SPREAD), vec3(-HIGHLIGHT_SPREAD));
+    return color + room * fill / scale;
 }

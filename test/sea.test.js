@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    SEA, WAVE_LOOP, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CRESTED_WAVE_COUNT, CREST_SLOPE, seaWaves, seaTime, moonPhaseLight
+    SEA, WAVE_LOOP, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CRESTED_WAVE_COUNT, CREST_SLOPE, seaWaves, seaTime, moonPhaseLight,
+    RIPPLE_OCTAVES, RIPPLE_SLOPE, RIPPLE_CELLS, RIPPLE_PERIOD, waveShare, rippleOctaves, rippleDrift
 } from '../src/sea.js';
 
 const TWO_PI = 2 * Math.PI;
@@ -177,4 +178,103 @@ test('the Moon lights the sea by its phase', () => {
     // rounding that takes the cosine a hair past 1 either way does no harm
     assert.equal(moonPhaseLight(-1.0000001), 1);
     assert.equal(moonPhaseLight(1.0000001), 0);
+});
+
+// The ripples' pattern as sea.glsl draws it (rippleHash and rippleNoise): [value, d/dx, d/dy]
+const fract = (x) => x - Math.floor(x);
+function rippleHash(x, y) {
+    x = x - Math.floor(x / RIPPLE_PERIOD) * RIPPLE_PERIOD;
+    y = y - Math.floor(y / RIPPLE_PERIOD) * RIPPLE_PERIOD;
+    let p = [fract(x * 0.1031), fract(y * 0.1030), fract(x * 0.0973)];
+    const d = p[0] * (p[1] + 33.33) + p[1] * (p[2] + 33.33) + p[2] * (p[0] + 33.33);
+    p = p.map((v) => v + d);
+    return [fract((p[0] + p[1]) * p[2]) * 2 - 1, fract((p[0] + p[2]) * p[1]) * 2 - 1];
+}
+function rippleNoise(px, py) {
+    const ix = Math.floor(px), iy = Math.floor(py);
+    const fx = px - ix, fy = py - iy;
+    const fade = (f) => f * f * f * (f * (f * 6 - 15) + 10);
+    const dfade = (f) => 30 * f * f * (f * (f - 2) + 1);
+    const ux = fade(fx), uy = fade(fy), dux = dfade(fx), duy = dfade(fy);
+    const ga = rippleHash(ix, iy), gb = rippleHash(ix + 1, iy), gc = rippleHash(ix, iy + 1), gd = rippleHash(ix + 1, iy + 1);
+    const va = ga[0] * fx + ga[1] * fy;
+    const vb = gb[0] * (fx - 1) + gb[1] * fy;
+    const vc = gc[0] * fx + gc[1] * (fy - 1);
+    const vd = gd[0] * (fx - 1) + gd[1] * (fy - 1);
+    const k = va - vb - vc + vd;
+    const slope = [0, 1].map((j) => ga[j] + ux * (gb[j] - ga[j]) + uy * (gc[j] - ga[j]) + ux * uy * (ga[j] - gb[j] - gc[j] + gd[j]));
+    slope[0] += dux * (uy * k + vb - va);
+    slope[1] += duy * (ux * k + vc - va);
+    return [va + ux * (vb - va) + uy * (vc - va) + ux * uy * k, slope[0], slope[1]];
+}
+
+test('the ripples\' pattern has the slope the shader takes it to have, and repeats where it says', () => {
+    let squares = 0;
+    let worst = 0;
+    const n = 40000;
+    for (let i = 0; i < n; i++) {
+        // a spread of places that look random, with no pattern of their own to line up with it
+        const x = fract(i * 0.7548776662) * 300 + 0.5, y = fract(i * 0.5698402910) * 300 + 0.5;
+        const [v, dx, dy] = rippleNoise(x, y);
+        squares += dx * dx + dy * dy;
+        const h = 1e-4;
+        worst = Math.max(worst, Math.abs((rippleNoise(x + h, y)[0] - rippleNoise(x - h, y)[0]) / (2 * h) - dx),
+            Math.abs((rippleNoise(x, y + h)[0] - rippleNoise(x, y - h)[0]) / (2 * h) - dy));
+        if (i < 200) {
+            const [w] = rippleNoise(x + RIPPLE_PERIOD, y - RIPPLE_PERIOD);
+            assert.ok(Math.abs(w - v) < 1e-9);
+        }
+    }
+    assert.ok(Math.abs(squares / n - RIPPLE_SLOPE) < 0.02, `mean square slope ${squares / n}`);
+    assert.ok(worst < 1e-5, `slope off by ${worst}`);
+});
+
+test('the waves and the ripples share the roughness by their lengths', () => {
+    const share = waveShare();
+    assert.ok(share > 0 && share < 1);
+    assert.equal(waveShare({ longestRipple: SEA.shortestWave }), 1);
+    const waves = list(seaWaves(WAVE_COUNT, { shortestWave: SEA.longestRipple, roughness: SEA.roughness * share }));
+    assert.ok(Math.abs(waves.at(-1).length - SEA.longestRipple) < 1e-6);
+    const octaves = rippleOctaves(RIPPLE_OCTAVES);
+    let ripples = 0;
+    for (let i = 0; i < octaves.length; i += 4) {
+        const cells = Math.hypot(octaves[i], octaves[i + 1]);
+        ripples += RIPPLE_SLOPE * (octaves[i + 3] * cells) ** 2;
+    }
+    assert.ok(Math.abs(ripples - SEA.roughness * (1 - share)) < 1e-6);
+});
+
+test('the ripples run from the longest ripple to the shortest wave, downwind, their grids turned apart', () => {
+    const octaves = rippleOctaves(RIPPLE_OCTAVES);
+    const lengths = [];
+    const grids = [];
+    for (let i = 0; i < octaves.length; i += 4) {
+        const cells = Math.hypot(octaves[i], octaves[i + 1]);
+        lengths.push(RIPPLE_CELLS / cells);
+        const direction = Math.atan2(octaves[i], octaves[i + 1]) * 180 / Math.PI;
+        const off = ((direction - SEA.heading) % 360 + 540) % 360 - 180;
+        assert.ok(Math.abs(off) <= 45 + 1e-9, `octave ${i / 4} drifts ${off}° off the heading`);
+        assert.ok(octaves[i + 2] > 0);
+        grids.push(((direction % 90) + 90) % 90);
+    }
+    assert.ok(Math.abs(lengths[0] - SEA.longestRipple) < 1e-6);
+    assert.ok(Math.abs(lengths.at(-1) - SEA.shortestWave) < 1e-6);
+    for (let i = 1; i < lengths.length; i++) assert.ok(lengths[i] < lengths[i - 1]);
+    grids.sort((a, b) => a - b);
+    for (let i = 0; i < grids.length; i++) {
+        const gap = ((grids[(i + 1) % grids.length] - grids[i]) % 90 + 90) % 90;
+        assert.ok(gap > 10, `two octaves' grids only ${gap}° apart`);
+    }
+});
+
+test('the ripples drift steadily, kept within the period of their pattern', () => {
+    const octaves = rippleOctaves(RIPPLE_OCTAVES);
+    const a = rippleDrift(octaves, 10, octaves.slice());
+    const b = rippleDrift(octaves, 1e6, octaves.slice());
+    for (let i = 2; i < octaves.length; i += 4) {
+        assert.ok(Math.abs(a[i] - octaves[i] * 10) < 1e-3);
+        assert.ok(b[i] >= 0 && b[i] < RIPPLE_PERIOD);
+        assert.equal(a[i - 2], octaves[i - 2]);
+        assert.equal(a[i + 1], octaves[i + 1]);
+    }
 });

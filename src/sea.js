@@ -14,7 +14,9 @@
  * as steep as every other, which is roughly how a real sea shares out its roughness: so the
  * long ones are tall and slow, and the short ones a ripple. A wave's height along its way is
  * exp(sin(phase) - 1) rather than a plain sine, a narrow crest and a wide trough, but for the
- * shortest of them (CRESTED_WAVE_COUNT).
+ * shortest of them (CRESTED_WAVE_COUNT). Where the device can afford it, the waves stop at a
+ * couple of meters, and the ripples shorter than that are a random pattern drifting downwind
+ * (rippleOctaves), which has no lines in it for the eye to pick out.
  *
  * The waves run on the wall clock, not the page's clock (which can run at an hour a second),
  * and repeat exactly every WAVE_LOOP seconds: each wave's frequency is rounded to a whole
@@ -29,6 +31,11 @@ export const SEA = {
     // ripples are at the observer's feet. Further apart, and the waves between are sparser.
     longestWave: 30,
     shortestWave: 0.2,
+    // Where the ripples are drawn as a pattern (all but phones and Safari, RIPPLE_OCTAVES), the
+    // waves stop at this length (m), and the ripples shorter than it are a random pattern
+    // drifting downwind rather than waves: a few short waves with straight crests show as
+    // lines crossing in a net.
+    longestRipple: 2,
     // How rough the sea is: the mean square slope of all the waves together. 0.01 is nearly
     // calm, with a clear mirror of the sky and a tight, bright sun path; 0.03 a fresh breeze;
     // 0.06 a rough sea, dark toward the horizon, its glitter spread wide.
@@ -64,11 +71,15 @@ export const SEA = {
 // The waves repeat after this long (s)
 export const WAVE_LOOP = 600;
 
-// How many waves the shader adds up, on most devices and on phones (skyDome.js). Each is a
-// few instructions once a pixel; the cost of the sea on capable devices is mostly in raising
-// the first SHAPED_WAVE_COUNT of them into shapes.
-export const WAVE_COUNT = 32;
+// How many waves the shader adds up, on most devices (from the longest wave to the longest
+// ripple, with RIPPLE_OCTAVES of ripples under them) and on phones (all the way to the
+// shortest wave) (skyDome.js). Each is a few instructions once a pixel; the cost of the sea on
+// capable devices is mostly in raising the first SHAPED_WAVE_COUNT of them into shapes.
+export const WAVE_COUNT = 16;
 export const WAVE_COUNT_MOBILE = 12;
+// How many octaves of the ripples' pattern the shader adds up, where it draws them (all but
+// phones and Safari): from the longest ripple to the shortest wave
+export const RIPPLE_OCTAVES = 4;
 // How many of those, the longest, raise the sea into shapes, where the waves are drawn as
 // shapes (all but phones and Safari): the rest are a few centimeters high at most
 export const SHAPED_WAVE_COUNT = 8;
@@ -84,6 +95,14 @@ const GRAVITY = 9.81;
 // mean of (exp(sin(x) - 1) cos(x))^2, which is I1(2) / (2 e^2), I1 being the modified Bessel
 // function. (A sine's is 1/2.) The shader has the same number.
 export const CREST_SLOPE = 0.10763;
+
+// The ripples' pattern (rippleNoise in shaders/skyview/sea.glsl): its mean square slope, for
+// cells 1 long, and how many of its cells long its slopes mostly are. The pattern repeats
+// after RIPPLE_PERIOD cells, which its drift is taken within.
+export const RIPPLE_SLOPE = 0.5201;
+export const RIPPLE_CELLS = 1.67;
+export const RIPPLE_PERIOD = 1024;
+const GOLDEN = (Math.sqrt(5) - 1) / 2;
 
 // Numbers between 0 and 1 that look random but are the same every time (the fractional parts
 // of the multiples of the golden ratio, which never bunch up): the waves must not change from
@@ -137,6 +156,60 @@ export function seaWaves(count, {
         waves[i * 4 + 3] = steepness / number;
     }
     return waves;
+}
+
+// The share of the sea's roughness in its waves, where the ripples shorter than longestRipple
+// are drawn as a pattern: the share of the octaves from the longest wave to the shortest that
+// they cover (each octave of waves is as rough as every other)
+export function waveShare({ longestWave = SEA.longestWave, longestRipple = SEA.longestRipple, shortestWave = SEA.shortestWave } = {}) {
+    return Math.log(longestWave / longestRipple) / Math.log(longestWave / shortestWave);
+}
+
+/* The octaves of the ripples' pattern, as the shader takes them: `count` of them, four numbers
+ * each, longest first,
+ *     [east, north, drift, height]
+ * east, north: the axis of the octave, which it drifts along, in cells of the pattern per m
+ * drift: how fast it drifts along that axis (cells per s), at the speed deep water gives a wave
+ *     as long as its slopes mostly are; the shader is handed how far it has drifted instead
+ *     (rippleDrift)
+ * height: of the pattern (m), which sets how steep it is
+ * Their lengths are spread evenly over the octaves from the longest ripple to the shortest
+ * wave, and they share the ripples' roughness evenly. */
+export function rippleOctaves(count, {
+    longestRipple = SEA.longestRipple, shortestWave = SEA.shortestWave,
+    roughness = SEA.roughness * (1 - waveShare()), heading = SEA.heading,
+    speed = SEA.speed
+} = {}) {
+    const octaves = new Float32Array(count * 4);
+    for (let i = 0; i < count; i++) {
+        const length = longestRipple * (shortestWave / longestRipple) ** (count > 1 ? i / (count - 1) : 0);
+        const cells = RIPPLE_CELLS / length;
+        // drifting downwind, give or take up to 45°. The pattern is built on a square grid,
+        // which leaves it a little stronger along the grid's two axes; where the line of sight
+        // runs along one, far off, that shows as streaks toward the horizon. So the octaves'
+        // grids are turned to angles spread evenly between those axes (a quarter turn apart),
+        // and no two octaves streak the same way.
+        const turn = 90 * ((i * GOLDEN) % 1) - 45;
+        const direction = (heading + turn) * Math.PI / 180;
+        const drift = Math.sqrt(GRAVITY * length / (2 * Math.PI)) * speed * cells;
+        octaves[i * 4] = cells * Math.sin(direction);
+        octaves[i * 4 + 1] = cells * Math.cos(direction);
+        octaves[i * 4 + 2] = drift;
+        // its mean square slope is RIPPLE_SLOPE * (height * cells)^2
+        octaves[i * 4 + 3] = Math.sqrt(roughness / (count * RIPPLE_SLOPE)) / cells;
+    }
+    return octaves;
+}
+
+// How far the ripples' octaves have drifted `seconds` into any steady count of seconds, into
+// `out` (the octaves as the shader takes them, the same as `octaves` but for the drift, which
+// is how far each has drifted, within the period of the pattern)
+export function rippleDrift(octaves, seconds, out) {
+    for (let i = 2; i < octaves.length; i += 4) {
+        const cells = octaves[i] * seconds;
+        out[i] = cells - Math.floor(cells / RIPPLE_PERIOD) * RIPPLE_PERIOD;
+    }
+    return out;
 }
 
 // The time to hand the shader for a time on the wall clock (s, from any start): the same

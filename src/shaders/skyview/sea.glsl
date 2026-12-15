@@ -33,6 +33,12 @@
  * the thin tops of those waves shows as a glow of the water's own color in the crests (seaLight).
  * On the rest the surface stays level and only its tilt is drawn, as above.
  *
+ * On those devices, too (SEA_RIPPLE_OCTAVES), the shortest ripples, under a couple of meters,
+ * are not waves but a few octaves of a random pattern (rippleNoise) drifting downwind, and the
+ * crests of the waves are bent a little, differently from place to place (seaBend). Straight
+ * crests that run on unchanged to the horizon, and a few short waves crossing, both show as a
+ * pattern that repeats across the whole sea, which the eye picks out at once.
+ *
  * The air between the water and the eye, and the shadows of the land on it, are the ground's:
  * the sea is handed its light and handed back to be seen through the same haze as the land.
  */
@@ -126,6 +132,65 @@ float waveKeep(vec2 wave, vec2 ahead, float along, float across) {
     return exp(-0.5 * (turnAlong * turnAlong + turnAcross * turnAcross));
 }
 
+#ifdef SEA_RIPPLE_OCTAVES
+// The octaves of the ripples' pattern (sea.js), longest first: east and north, the axis of
+// the octave's pattern, which it drifts along, in cells of the pattern per meter; how far it
+// has drifted (cells, within RIPPLE_PERIOD); and its height (m)
+uniform vec4 seaRippleOctaves[SEA_RIPPLE_OCTAVES];
+// The pattern repeats after this many cells, so its drift can be handed over without growing
+// large: far more than the eye could match up
+const float RIPPLE_PERIOD = 1024.0;
+// The mean square slope of rippleNoise, for cells 1 long (RIPPLE_SLOPE in sea.js)
+const float RIPPLE_SLOPE = 0.5201;
+// The wave number (radians per cell) the pattern's slopes are filtered as having: most of
+// them are in waves about 1.7 cells long
+const float RIPPLE_NUMBER = 4.0;
+// The crests of the waves are moved up to about this far (m) either way, by an amount that
+// changes over about SEA_BEND_SIZE (m), so they curve gently instead of running straight
+const float SEA_BEND = 30.0;
+const float SEA_BEND_SIZE = 200.0;
+
+// Two numbers between -1 and 1 that look random, for a cell of the pattern
+vec2 rippleHash(vec2 cell) {
+    cell = mod(cell, RIPPLE_PERIOD);
+    vec3 p = fract(vec3(cell.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.xx + p.yz) * p.zy) * 2.0 - 1.0;
+}
+
+// A smooth random pattern (gradient noise) at p, in cells, and its slope: the pattern, then
+// its rate of change along x and y. It is near 0 on average, and has no direction to it.
+vec3 rippleNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = p - i;
+    vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+    vec2 ga = rippleHash(i);
+    vec2 gb = rippleHash(i + vec2(1.0, 0.0));
+    vec2 gc = rippleHash(i + vec2(0.0, 1.0));
+    vec2 gd = rippleHash(i + vec2(1.0, 1.0));
+    float va = dot(ga, f);
+    float vb = dot(gb, f - vec2(1.0, 0.0));
+    float vc = dot(gc, f - vec2(0.0, 1.0));
+    float vd = dot(gd, f - vec2(1.0, 1.0));
+    float k = va - vb - vc + vd;
+    vec2 slope = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+               + du * (u.yx * k + vec2(vb, vc) - va);
+    return vec3(va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k, slope);
+}
+
+// How far (m, east and north) the waves are read away from `place` (m), which bends their
+// crests; and the rate that changes at, along east (alongEast: how the eastward and northward
+// moves change going east) and along north (alongNorth)
+vec2 seaBend(vec2 place, out vec2 alongEast, out vec2 alongNorth) {
+    vec3 east = rippleNoise(place / SEA_BEND_SIZE + vec2(17.0, 3.0));
+    vec3 north = rippleNoise(place / SEA_BEND_SIZE + vec2(-40.0, 71.0));
+    alongEast = (SEA_BEND / SEA_BEND_SIZE) * vec2(east.y, north.y);
+    alongNorth = (SEA_BEND / SEA_BEND_SIZE) * vec2(east.z, north.z);
+    return SEA_BEND * vec2(east.x, north.x);
+}
+#endif
+
 #ifdef SEA_SHAPED
 // The line of sight's range (scene units) once it has fallen `drop` (scene units) below the
 // eye, on the curve the sea is on (as seaDistance): the furthest it reaches if it never does
@@ -138,9 +203,9 @@ float seaReach(float mu, float drop) {
 // The height (m) of the surface the longest waves make, `range` (scene units) along the line
 // of sight: each wave carried along by the longer ones, as in seaLight, whose sum this is the
 // first part of. `heights` are the waves' heights as drawn about there, each flattened by the
-// footprint of a pixel (seaSurfaceRange).
-float seaHeight(vec2 heading, float range, float heights[SEA_SHAPED_WAVES]) {
-    vec2 place = range * (SEA_METERS / earthRadius) * heading;
+// footprint of a pixel (seaSurfaceRange); `bend` is how far the waves are read away (seaBend).
+float seaHeight(vec2 heading, float range, float heights[SEA_SHAPED_WAVES], vec2 bend) {
+    vec2 place = range * (SEA_METERS / earthRadius) * heading + bend;
     float height = 0.0;
     for (int i = 0; i < SEA_SHAPED_WAVES; i++) {
         vec4 wave = seaWaves[i];
@@ -184,6 +249,13 @@ float seaSurfaceRange(float mu, vec2 heading, float flatRange, float grazing, fl
     if (shown < SEA_SHAPE_PIXELS * pixelAngle * meters) {
         return flatRange;
     }
+    // (the waves are bent by about the same over the few meters the line of sight is followed)
+    vec2 bend = vec2(0.0);
+#ifdef SEA_RIPPLE_OCTAVES
+    vec2 alongEast;
+    vec2 alongNorth;
+    bend = seaBend(meters * heading, alongEast, alongNorth);
+#endif
     float toScene = earthRadius / SEA_METERS;
     float eye = eyeHeight * (SEA_METERS / earthRadius);
     float near = seaReach(mu, max(eye - top, 0.01) * toScene);
@@ -196,14 +268,14 @@ float seaSurfaceRange(float mu, vec2 heading, float flatRange, float grazing, fl
     for (int i = 1; i <= SEA_MARCH_STEPS; i++) {
         float z = top - (top + bottom) * float(i) / float(SEA_MARCH_STEPS);
         float range = i == SEA_MARCH_STEPS ? far : seaReach(mu, (eye - z) * toScene);
-        if (z - seaHeight(heading, range, heights) <= 0.0) {
+        if (z - seaHeight(heading, range, heights, bend) <= 0.0) {
             // under the surface: close in on it between the last step and this one
             float lo = before;
             float hi = range;
             for (int j = 0; j < SEA_REFINE_STEPS; j++) {
                 float mid = 0.5 * (lo + hi);
                 float meet = mu * mid + mid * mid * (1.0 - mu * mu) / (2.0 * earthRadius * SEA_REFRACTION);
-                if (eye + meet * (SEA_METERS / earthRadius) - seaHeight(heading, mid, heights) <= 0.0) {
+                if (eye + meet * (SEA_METERS / earthRadius) - seaHeight(heading, mid, heights, bend) <= 0.0) {
                     hi = mid;
                 } else {
                     lo = mid;
@@ -251,6 +323,12 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     vec2 place = meters * heading;
     float across = WAVE_FILTER * meters * pixelAngle;
     float along = across / max(grazing, 1e-4);
+#ifdef SEA_RIPPLE_OCTAVES
+    // (the waves are read a little way off, which bends their crests)
+    vec2 alongEast;
+    vec2 alongNorth;
+    place += seaBend(place, alongEast, alongNorth);
+#endif
 
     // The slope of the surface, from the waves that show at this distance, and the roughness
     // of those that don't. A wave averaged over a pixel (a Gaussian this wide) keeps about
@@ -260,6 +338,11 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     // through the crests goes by, against the highest the crests reach)
     vec2 slope = vec2(0.0);
     float rough = seaRipples;
+#ifdef SEA_RIPPLE_OCTAVES
+    // (the ripples are read where the waves start, not carried along by them: carried, they
+    // bunch up on the crests far finer than a pixel and show as streaks along them)
+    vec2 ripplePlace = place;
+#endif
 #ifdef SEA_SHAPED
     float height = 0.0;
     float highest = 0.0;
@@ -283,6 +366,27 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
         place -= wave.xy * (WAVE_DRAG * steep / number2);
         rough += CREST_SLOPE * number2 * wave.w * wave.w * (1.0 - keep * keep);
     }
+#ifdef SEA_RIPPLE_OCTAVES
+    // The bend tilts the waves as well as moving them: the slope of a wave read at place +
+    // bend(place), going east, is its slope there times how much going east moves the place
+    // it is read at, east and north
+    slope += vec2(dot(slope, alongEast), dot(slope, alongNorth));
+    // The ripples: each octave of the pattern, faded as the waves are (by how far it turns
+    // across the pixel's footprint, whichever way is the more), and its slope added
+    for (int o = 0; o < SEA_RIPPLE_OCTAVES; o++) {
+        vec4 octave = seaRippleOctaves[o];
+        vec2 axis = octave.xy;
+        vec2 side = vec2(-axis.y, axis.x);
+        float keep = min(waveKeep(axis * RIPPLE_NUMBER, ahead, along, across),
+                         waveKeep(side * RIPPLE_NUMBER, ahead, along, across));
+        rough += RIPPLE_SLOPE * dot(axis, axis) * octave.w * octave.w * (1.0 - keep * keep);
+        if (keep > 0.01) {
+            // (each octave on its own part of the pattern)
+            vec3 ripple = rippleNoise(vec2(dot(axis, ripplePlace) + octave.z, dot(side, ripplePlace)) + 131.0 * float(o));
+            slope += (octave.w * keep) * (ripple.y * axis + ripple.z * side);
+        }
+    }
+#endif
     vec3 normal = normalize(up - slope.x * observerEast - slope.y * observerNorth);
 
     // Of faces leaning every way, the eye sees most of those turned toward it, the more so
@@ -339,5 +443,5 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
                      * seaGlint(dir, moonDirection, normal, rough, cosView);
         }
     }
-    return shown + glitter * skyExposure;
+    return addHighlight(shown, glitter * skyExposure);
 }
