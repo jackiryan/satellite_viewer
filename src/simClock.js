@@ -8,13 +8,26 @@
  * the same formula, so the satellites stay in step with the Earth.
  */
 
+// The speeds the settings menu steps through (pageControls.js), in simulated seconds per second,
+// and how the menu shows each. A speed handed over in the page's address (viewLink.js) has to
+// be one of them.
+export const SPEEDS = new Map([
+    [1, '1 sec/s'],
+    [10, '10 sec/s'],
+    [30, '30 sec/s'],
+    [60, '1 min/s'],
+    [300, '5 min/s'],
+    [1800, '30 min/s'],
+    [3600, '1 hr/s']
+]);
+
 export function simTimeAt(anchor, wallMs = Date.now()) {
     return anchor.simMs + (wallMs - anchor.wallMs) * anchor.speed;
 }
 
 export class SimClock {
-    constructor(startDate = new Date()) {
-        this.anchor = { wallMs: Date.now(), simMs: startDate.getTime(), speed: 1 };
+    constructor(startDate = new Date(), speed = 1) {
+        this.anchor = { wallMs: Date.now(), simMs: startDate.getTime(), speed };
         this.listeners = [];
     }
 

@@ -21,7 +21,7 @@
 
 const DEG = Math.PI / 180;
 const ARCSEC = DEG / 3600;
-const AU_KM = 149597870.7;
+export const AU_KM = 149597870.7;
 
 // TT - UTC = 32.184 s + 37 leap seconds. Constant since 2017-01-01; add 1 s here if the
 // IERS ever announces another leap second. (UT1 - UTC < 0.9 s is ignored, as in gstime.js.)
@@ -116,7 +116,7 @@ function applyMatrix(m, v) {
 /* ---------------------------------------------------------------------- frame of date */
 
 // Days and Julian centuries of Terrestrial Time since J2000.0 (2000-01-01 12:00 TT).
-function timeSinceJ2000(date) {
+export function timeSinceJ2000(date) {
     const days = (date.getTime() / 1000 + TT_MINUS_UTC_SECONDS) / 86400 + 2440587.5 - 2451545.0;
     return { days, centuries: days / 36525 };
 }

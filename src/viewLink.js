@@ -24,13 +24,11 @@
  * the sky view was last seen from (saveLocation), which is where it opens when its address
  * names no place.
  */
+import { SPEEDS } from './simClock.js';
 
 // Where the sky view remembers the place picked last between visits (localStorage, as JSON
-// { latitude, longitude }; initialLocation in locationPicker.js reads it back)
-export const LOCATION_STORAGE_KEY = 'skyview-location';
-
-// The speeds in the settings menus (viewer.js and skyview.js), in simulated seconds per second
-const SPEEDS = [1, 10, 30, 60, 300, 1800, 3600];
+// { latitude, longitude }; see saveLocation and loadLocation)
+const LOCATION_STORAGE_KEY = 'skyview-location';
 
 // The clock counts as showing the real time when it is running at 1 sec/s and is no farther
 // than this from the wall clock (ms)
@@ -46,20 +44,24 @@ const TIME_FORMAT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?Z$/;
 // The parameters this module owns; anything else in the address is left alone
 const OWN_PARAMETERS = ['lat', 'lon', 't', 'speed'];
 
-// Rounds to 4 decimal places (about 11 m on the ground), as locationPicker.js does. Also turns
-// -0 into 0, so it doesn't show as "-0".
-function round4(value) {
+// Rounds to 4 decimal places (about 11 m on the ground), which is as precise as the address, the
+// Location menu's coordinate inputs (locationPicker.js) and the globe's marker (groundMarker.js)
+// go. Also turns -0 into 0, so it doesn't show as "-0".
+export function round4(value) {
     return Math.round(value * 1e4) / 1e4 + 0;
 }
 
-function isValidLocation(latitude, longitude) {
+export function isValidLocation(latitude, longitude) {
     return Number.isFinite(latitude) && Number.isFinite(longitude) &&
         Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
 }
 
-// A number from the address. An empty or missing value is not a number (Number('') would be 0,
-// which is a real place).
-function parseCoordinate(value) {
+// A number from the address, from storage or typed into a field. An empty or missing value is
+// not a number (Number('') would be 0, which is a real place).
+export function parseCoordinate(value) {
+    if (typeof value === 'number') {
+        return value;
+    }
     if (typeof value !== 'string' || value.trim() === '') {
         return NaN;
     }
@@ -82,7 +84,7 @@ function parseSpeed(value) {
         return null;
     }
     const speed = Number(value);
-    return SPEEDS.includes(speed) ? speed : null;
+    return SPEEDS.has(speed) ? speed : null;
 }
 
 // 2026-12-14T03:15:00Z, to the second
@@ -123,6 +125,21 @@ export function saveLocation(latitude, longitude) {
     } catch {
         // storage is blocked or full; the place just won't be remembered
     }
+}
+
+// The place remembered by saveLocation, as { latitude, longitude }, or null if there is none
+export function loadLocation() {
+    try {
+        const saved = JSON.parse(window.localStorage.getItem(LOCATION_STORAGE_KEY));
+        const latitude = parseCoordinate(saved?.latitude);
+        const longitude = parseCoordinate(saved?.longitude);
+        if (isValidLocation(latitude, longitude)) {
+            return { latitude, longitude };
+        }
+    } catch {
+        // storage is blocked (private browsing, some embedded views) or holds something else
+    }
+    return null;
 }
 
 // Whether a clock (simClock.js) is showing the real time

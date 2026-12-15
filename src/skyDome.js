@@ -28,6 +28,7 @@ import * as THREE from 'three';
 import { atmosphereShape, createAirColumnTable } from './atmosphereTable.js';
 import { EYE_HEIGHT } from './terrainHorizon.js';
 import { ROW_SPREAD, NEAREST, FARTHEST, SHADOW_SECTORS, panoramaRowScale } from './terrainPanorama.js';
+import { mobileAndSafariCheck } from './device.js';
 import skyDomeVertexShader from './shaders/skyview/skyDomeVertex.glsl';
 import skyDomeFragmentShader from './shaders/skyview/skyDomeFragment.glsl';
 import groundFragmentShader from './shaders/skyview/groundFragment.glsl';
@@ -227,7 +228,7 @@ export class SkyDome {
         this.ground.frustumCulled = false;
         this.ground.renderOrder = 100;
 
-        if (window.mobileAndSafariCheck?.()) {
+        if (mobileAndSafariCheck()) {
             // fewer samples along each view ray on phones (as earth.js does for the globe)
             this.skyMaterial.defines = { SKY_SAMPLES: 10 };
             this.groundMaterial.defines = { GROUND_SAMPLES: 1 };

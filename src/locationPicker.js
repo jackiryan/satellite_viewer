@@ -10,11 +10,14 @@
  * Whenever the user picks a place, the menu shows it, remembers it for the next visit, puts it
  * in the page's address (?lat=&lon=, so the view can be shared) and tells the page.
  */
+import gstime from './gstime.js';
+import { getMoonEphemeris } from './moonephemeris.js';
 import { formatLocation } from './observer.js';
-// Where the place picked last is remembered between visits, and the saving of it. They are in
-// viewLink.js because the globe page saves a place too (one marked there to see the sky from),
-// and shouldn't have to load this menu to do it.
-import { LOCATION_STORAGE_KEY as STORAGE_KEY, saveLocation } from './viewLink.js';
+import { initDrawer } from './drawer.js';
+// Reading and writing a place in the page's address, and remembering the place picked last
+// between visits. They are in viewLink.js because the globe page does both too (for a place
+// marked there to see the sky from), and shouldn't have to load this menu to do it.
+import { round4, isValidLocation, parseCoordinate, saveLocation, loadLocation, writeAddress } from './viewLink.js';
 
 // Where to start when there is nothing better to go on: JPL, in Pasadena
 const DEFAULT_LOCATION = { latitude: 34.2013, longitude: -118.1714 };
@@ -41,30 +44,17 @@ const TWILIGHT_END = -12;
 
 const DEG = Math.PI / 180;
 
-// Where the Sun is overhead at a time: { latitude, longitude } in degrees. The Astronomical
-// Almanac's low-precision formulas, good to about 0.01 degrees, which is far finer than the map.
+// Where the Sun is overhead at a time: { latitude, longitude } in degrees. From the same
+// ephemeris as the Sun in the sky (moonephemeris.js, good to about 0.01 degrees), so that the
+// day and night on the map are those of the scene.
 export function subsolarPoint(date) {
-    const n = date.getTime() / 86400000 + 2440587.5 - 2451545.0; // days since J2000.0
-    const meanLongitude = 280.460 + 0.9856474 * n;
-    const meanAnomaly = (357.528 + 0.9856003 * n) * DEG;
-    const eclipticLongitude = (meanLongitude + 1.915 * Math.sin(meanAnomaly) +
-        0.020 * Math.sin(2 * meanAnomaly)) * DEG;
-    const obliquity = (23.439 - 0.0000004 * n) * DEG;
-    const declination = Math.asin(Math.sin(obliquity) * Math.sin(eclipticLongitude));
-    const rightAscension = Math.atan2(Math.cos(obliquity) * Math.sin(eclipticLongitude),
-        Math.cos(eclipticLongitude));
-    // Greenwich mean sidereal time, degrees
-    const gmst = 280.46061837 + 360.98564736629 * n;
+    // the Sun from the Earth's center, in TEME (z toward the north pole), km
+    const [x, y, z] = getMoonEphemeris(date).sunPosition;
     return {
-        latitude: declination / DEG,
-        longitude: wrapLongitude(((rightAscension / DEG - gmst) % 360 + 360) % 360)
+        latitude: Math.asin(z / Math.hypot(x, y, z)) / DEG,
+        // its right ascension, less how far the Earth has turned (the Greenwich sidereal time)
+        longitude: wrapLongitude((Math.atan2(y, x) - gstime(date)) / DEG)
     };
-}
-
-// Rounds to 4 decimal places (about 11 m on the ground), which is as precise as the coordinate
-// inputs and the address go. Also turns -0 into 0, so it doesn't show as "-0".
-function round4(value) {
-    return Math.round(value * 1e4) / 1e4 + 0;
 }
 
 function clamp(value, min, max) {
@@ -80,63 +70,14 @@ function wrapLongitude(longitude) {
     return ((longitude + 180) % 360 + 360) % 360 - 180;
 }
 
-function isValidLocation(latitude, longitude) {
-    return Number.isFinite(latitude) && Number.isFinite(longitude) &&
-        Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180;
-}
-
-// A number from the page's address or from storage. An empty or missing value is not a number
-// (Number('') would be 0, which is a real place).
-function parseCoordinate(value) {
-    if (typeof value === 'number') {
-        return value;
+// Where to start: the place in the page's address (viewParams, from readViewParams in
+// viewLink.js: its ?lat=&lon=, if both are valid numbers in range), else the last place saved
+// (loadLocation), else JPL in Pasadena. Never throws (localStorage may be unavailable).
+export function initialLocation(viewParams) {
+    if (viewParams.latitude !== null) {
+        return { latitude: viewParams.latitude, longitude: viewParams.longitude };
     }
-    if (typeof value !== 'string' || value.trim() === '') {
-        return NaN;
-    }
-    return Number(value);
-}
-
-// Where to start: the ?lat=&lon= of the page's address if both are valid numbers in range,
-// else the last place saved in localStorage (key 'skyview-location', JSON {latitude, longitude}),
-// else JPL in Pasadena. Never throws (localStorage may be unavailable).
-export function initialLocation() {
-    try {
-        const params = new URLSearchParams(window.location.search);
-        const latitude = parseCoordinate(params.get('lat'));
-        const longitude = parseCoordinate(params.get('lon'));
-        if (isValidLocation(latitude, longitude)) {
-            return { latitude, longitude };
-        }
-    } catch {
-        // no usable address; try the saved place
-    }
-
-    try {
-        const saved = JSON.parse(window.localStorage.getItem(STORAGE_KEY));
-        const latitude = parseCoordinate(saved?.latitude);
-        const longitude = parseCoordinate(saved?.longitude);
-        if (isValidLocation(latitude, longitude)) {
-            return { latitude, longitude };
-        }
-    } catch {
-        // storage is blocked (private browsing, some embedded views) or holds something else
-    }
-
-    return { ...DEFAULT_LOCATION };
-}
-
-// Put the place in the page's address, keeping anything else that is there, without adding a
-// step to the browser's history for every place tried
-function updateAddress(latitude, longitude) {
-    try {
-        const url = new URL(window.location.href);
-        url.searchParams.set('lat', String(round4(latitude)));
-        url.searchParams.set('lon', String(round4(longitude)));
-        window.history.replaceState(window.history.state, '', url);
-    } catch {
-        // some embedded views don't allow changing the address
-    }
+    return loadLocation() ?? { ...DEFAULT_LOCATION };
 }
 
 export class LocationPicker {
@@ -195,34 +136,6 @@ export class LocationPicker {
         this.showInputs();
     }
 
-    isOpen() {
-        return this.drawer.classList.contains('open');
-    }
-
-    setOpen(open) {
-        if (open === this.isOpen()) {
-            return;
-        }
-        this.drawer.classList.toggle('open', open);
-        this.backdrop.classList.toggle('open', open);
-        this.toggle.setAttribute('aria-expanded', String(open));
-
-        if (open) {
-            this.showDaylight();
-            this.shadeTimer = window.setInterval(() => this.showDaylight(), SHADE_INTERVAL);
-            // lets the page close the settings menu, which the menu's backdrop would cover
-            window.dispatchEvent(new CustomEvent('locationDrawerOpened'));
-        } else {
-            window.clearInterval(this.shadeTimer);
-            // a drag or a key held down on the map that never finished is dropped
-            this.cancelPreview();
-            if (this.drawer.contains(document.activeElement)) {
-                // the menu is about to become invisible, so don't leave keyboard focus in it
-                this.toggle.focus();
-            }
-        }
-    }
-
     /* Picking a place */
 
     // The user picked a place: show it, remember it, put it in the address and tell the page
@@ -238,7 +151,8 @@ export class LocationPicker {
         this.showLocation(latitude, longitude);
         this.showInputs();
         saveLocation(latitude, longitude);
-        updateAddress(latitude, longitude);
+        // in the address without adding a step to the browser's history for every place tried
+        writeAddress({ latitude, longitude });
         this.onChange?.(latitude, longitude);
     }
 
@@ -278,30 +192,34 @@ export class LocationPicker {
             Math.abs(Number(button.dataset.longitude) - longitude) <= PLACE_TOLERANCE;
     }
 
-    /* The menu, which opens and closes like the Satellites menu (see buttonGroup.js) */
+    /* The menu, which opens and closes like the Satellites menu (drawer.js) */
     initDrawer() {
+        const menu = initDrawer({
+            toggle: this.toggle,
+            drawer: this.drawer,
+            backdrop: this.backdrop,
+            closeButton: this.closeButton,
+            // lets the page close the settings menu, which the menu's backdrop would cover
+            openedEvent: 'locationDrawerOpened',
+            // while the menu is open, the map's day and night follow the page's clock
+            onOpen: () => {
+                this.showDaylight();
+                this.shadeTimer = window.setInterval(() => this.showDaylight(), SHADE_INTERVAL);
+            },
+            onClose: () => {
+                window.clearInterval(this.shadeTimer);
+                // a drag or a key held down on the map that never finished is dropped
+                this.cancelPreview();
+            }
+        });
         this.toggle.addEventListener('click', () => {
             // Safari doesn't focus a button when it is clicked. Focusing it here closes the
             // Satellites menu, which closes when the focus moves outside it.
             this.toggle.focus();
-            this.setOpen(!this.isOpen());
+            menu.setOpen(!menu.isOpen());
         });
-        this.backdrop.addEventListener('click', () => this.setOpen(false));
-        this.closeButton.addEventListener('click', () => this.setOpen(false));
-        document.addEventListener('keydown', (e) => {
-            if (e.key === 'Escape') {
-                this.setOpen(false);
-            }
-        });
-        // Close the menu when the focus leaves it, such as for the "Satellites" button or the
-        // search bar beside it in the header
-        document.addEventListener('focusin', (e) => {
-            if (e.target !== this.toggle && !this.drawer.contains(e.target)) {
-                this.setOpen(false);
-            }
-        });
-        // and when the Satellites menu opens, which in Safari doesn't move the focus
-        window.addEventListener('groupDrawerOpened', () => this.setOpen(false));
+        // It also closes when the Satellites menu opens, which in Safari doesn't move the focus
+        window.addEventListener('groupDrawerOpened', () => menu.setOpen(false));
     }
 
     /* The map: an equirectangular world map, so the place is a straight line from the left

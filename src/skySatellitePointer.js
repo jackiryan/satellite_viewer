@@ -21,6 +21,7 @@
 import * as THREE from 'three';
 import { placeTooltip } from './hoverIntentHandler.js';
 import { showGroup } from './buttonGroup.js';
+import { projectToClient } from './projection.js';
 
 // How far from the pointer a satellite can be picked (CSS pixels); a fingertip covers more
 const MOUSE_PICK_RADIUS = 14;
@@ -71,7 +72,6 @@ function hideTooltip(tooltip) {
 
 export class SkySatellitePointer {
     constructor({ renderer, camera, groupMap, controls, observer, clock }) {
-        this.renderer = renderer;
         this.domElement = renderer.domElement;
         this.camera = camera;
         this.groupMap = groupMap;
@@ -99,16 +99,13 @@ export class SkySatellitePointer {
         this.lastPick = 0;
         // The satellite under it, as { groupUrl, satId, name }, or null
         this.hovered = null;
-        // The kind of pointer that last pressed the canvas, for the pick radius of a tap whose
-        // event doesn't say
-        this.pressType = 'mouse';
         // The latest satellite picked in the search bar or the Satellites menu, so one picked
         // while an earlier one's group loads wins
         this.selectRequest = null;
 
         // Scratch objects
         this.position = new THREE.Vector3();
-        this.projected = new THREE.Vector3();
+        this.projected = new THREE.Vector2();
         this.direction = new THREE.Vector3();
 
         this.listeners = [
@@ -122,9 +119,6 @@ export class SkySatellitePointer {
                 this.pointer = null;
                 this.hovered = null;
                 hideTooltip(this.tooltip);
-            }],
-            [this.domElement, 'pointerdown', (event) => {
-                this.pressType = event.pointerType;
             }],
             [window, 'selectSatellite', (event) => this.onSelectSatellite(event)],
             [window, 'deselectSatellite', (event) => {
@@ -149,16 +143,9 @@ export class SkySatellitePointer {
         this.controls.addEventListener('start', this.onDragStart);
     }
 
-    // Whether the pointer is over a satellite, so anything else that shows tooltips
-    // can leave it the tooltip
-    isHovering() {
-        return this.hovered !== null;
-    }
-
     // A tap or click that didn't drag: select the satellite under it, or deselect it
     onTap(event) {
-        const pointerType = event.pointerType ?? this.pressType;
-        const radius = pointerType === 'touch' ? TOUCH_PICK_RADIUS : MOUSE_PICK_RADIUS;
+        const radius = event.pointerType === 'touch' ? TOUCH_PICK_RADIUS : MOUSE_PICK_RADIUS;
         const picked = this.groupMap.pick(event.clientX, event.clientY, this.camera, this.domElement, radius);
         if (picked === null) {
             return;
@@ -271,20 +258,14 @@ export class SkySatellitePointer {
         }
 
         const position = this.groupMap.getSatellitePosition(followed.groupUrl, followed.satId, this.position);
-        const projected = this.projected.copy(position).project(this.camera);
-        // behind the camera, or past the near or far plane
-        if (Math.abs(projected.z) > 1) {
-            hideTooltip(this.label);
-            return false;
-        }
         const rect = this.domElement.getBoundingClientRect();
-        const x = rect.left + (projected.x + 1) / 2 * rect.width;
-        const y = rect.top + (1 - projected.y) / 2 * rect.height;
-        if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) {
+        // null behind the camera, or past the near or far plane
+        const at = projectToClient(position, this.camera, rect, this.projected);
+        if (at === null || at.x < rect.left || at.x > rect.right || at.y < rect.top || at.y > rect.bottom) {
             hideTooltip(this.label);
             return false;
         }
-        showTooltip(this.label, followed.name, x, y);
+        showTooltip(this.label, followed.name, at.x, at.y);
         return true;
     }
 

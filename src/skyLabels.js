@@ -18,6 +18,7 @@ import * as THREE from 'three';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { worldToScreen } from './skyCoords.js';
 
 const DEG = Math.PI / 180;
 
@@ -57,7 +58,6 @@ const HORIZON_WIDTH = 1.5;
 // grid below the horizon
 const GRID_RENDER_ORDER = 50;
 
-const _view = new THREE.Vector3();
 const _screen = new THREE.Vector2();
 // Unit vector in the observer's local frame (x east, y up, z south) for an azimuth and
 // altitude (degrees)
@@ -118,9 +118,6 @@ export class SkyLabels {
         this.width = 0;   // the layer's size in CSS pixels, from onResize()
         this.height = 0;
 
-        // The camera's rotation, inverted, and its projection, refreshed every update()
-        this.viewRotation = new THREE.Matrix4();
-
         // Compass points: their elements and their directions in the observer's frame
         this.compass = COMPASS.map(([text, azimuth], i) => {
             const className = i < 4 ? 'sky-label-compass sky-label-cardinal' : 'sky-label-compass';
@@ -130,9 +127,8 @@ export class SkyLabels {
             return label;
         });
 
-        // Labels set by the page: id -> label. Removed labels are kept for reuse.
+        // Labels set by the page: id -> label
         this.labels = new Map();
-        this.pool = [];
 
         this.grid = this.createGrid();
         scene.add(this.grid);
@@ -192,12 +188,8 @@ export class SkyLabels {
     setLabel(id, text, direction, className = '') {
         let label = this.labels.get(id);
         if (!label) {
-            // a removed label's element if there is one (its text and class are set below)
-            label = this.pool.pop();
-            if (!label) {
-                label = this.createLabel(text, className);
-                label.direction = new THREE.Vector3();
-            }
+            label = this.createLabel(text, className);
+            label.direction = new THREE.Vector3();
             this.labels.set(id, label);
         }
         if (label.text !== text) {
@@ -214,14 +206,6 @@ export class SkyLabels {
         } else {
             label.hasDirection = false;
         }
-    }
-
-    removeLabel(id) {
-        const label = this.labels.get(id);
-        if (!label) return;
-        this.labels.delete(id);
-        this.show(label, false);
-        this.pool.push(label);
     }
 
     // ---- Visibility -----------------------------------------------------------------------
@@ -262,9 +246,8 @@ export class SkyLabels {
         }
         if (!this.visible) return;
 
-        // only the camera's rotation matters for things at infinity
+        // for worldToScreen, which place() projects the labels' directions with
         camera.updateMatrixWorld();
-        this.viewRotation.extractRotation(camera.matrixWorldInverse);
 
         for (const label of this.compass) {
             label.direction.copy(label.local).applyQuaternion(observer.frame);
@@ -283,21 +266,9 @@ export class SkyLabels {
         }
     }
 
-    // Screen position (CSS pixels in the label layer) of a direction in the scene, or null
-    // when it is behind the camera
-    project(direction, target) {
-        _view.copy(direction).applyMatrix4(this.viewRotation);
-        // in front of the camera means -z; this also keeps away from the singularity at z = 0
-        if (_view.z > -1e-3) return null;
-        const e = this.camera.projectionMatrix.elements;
-        const w = -_view.z;
-        const ndcX = (e[0] * _view.x + e[8] * _view.z) / w;
-        const ndcY = (e[5] * _view.y + e[9] * _view.z) / w;
-        return target.set((ndcX + 1) / 2 * this.width, (1 - ndcY) / 2 * this.height);
-    }
-
     place(label, direction, compass) {
-        const screen = this.project(direction, _screen);
+        // where the direction shows in the label layer (CSS pixels), or null behind the camera
+        const screen = worldToScreen(direction, this.camera, this.width, this.height, _screen);
         if (screen === null || screen.x < -EDGE_MARGIN || screen.x > this.width + EDGE_MARGIN
             || screen.y < -EDGE_MARGIN || screen.y > this.height + EDGE_MARGIN) {
             this.show(label, false);
@@ -343,10 +314,9 @@ export class SkyLabels {
             line.geometry.dispose();
             line.material.dispose();
         }
-        for (const label of [...this.compass, ...this.labels.values(), ...this.pool]) {
+        for (const label of [...this.compass, ...this.labels.values()]) {
             label.element.remove();
         }
         this.labels.clear();
-        this.pool.length = 0;
     }
 }

@@ -2,6 +2,8 @@
  * header (see the "Satellites menu" section of main.css). It lists the selected satellites, if
  * there are any, then has a button for each satellite group, which shows or hides the group.
  */
+import { initDrawer } from './drawer.js';
+
 const buttonContainer = document.querySelector('.button-flex');
 
 // The "Satellites" button and the menu it opens
@@ -13,6 +15,8 @@ const drawerBackdrop = document.getElementById('group-drawer-backdrop');
 const drawerClose = document.getElementById('group-drawer-close');
 const selectedSection = document.getElementById('selected-section');
 const selectedList = document.getElementById('selected-list');
+// Opens and closes the menu (initGroupDrawer)
+let groupMenu = null;
 
 // Same as the default material in satelliteGroupMap.js, used for groups without a baseColor
 const defaultGroupColor = '#c4a484';
@@ -179,7 +183,7 @@ function renderSelected(satellites) {
         show.title = group ? `${name} · ${group.name}` : name;
         show.addEventListener('click', () => {
             // out of the way of the camera turning to the satellite
-            setGroupDrawerOpen(false);
+            groupMenu.setOpen(false);
             window.dispatchEvent(new CustomEvent('selectSatellite', { detail: { groupUrl, satId } }));
         });
 
@@ -213,44 +217,17 @@ function renderSelected(satellites) {
     updateCounts();
 }
 
-/* Satellites menu */
-function isGroupDrawerOpen() {
-    return groupDrawer.classList.contains('open');
-}
-
-function setGroupDrawerOpen(open) {
-    if (open === isGroupDrawerOpen()) {
-        return;
-    }
-    groupDrawer.classList.toggle('open', open);
-    drawerBackdrop.classList.toggle('open', open);
-    groupToggle.setAttribute('aria-expanded', String(open));
-
-    if (open) {
-        // lets viewer.js close the settings menu, which the menu's backdrop would cover
-        window.dispatchEvent(new CustomEvent('groupDrawerOpened'));
-    } else if (groupDrawer.contains(document.activeElement)) {
-        // the menu is about to become invisible, so don't leave keyboard focus in it
-        groupToggle.focus();
-    }
-}
-
+/* Satellites menu, which opens and closes as drawer.js has it */
 function initGroupDrawer() {
+    groupMenu = initDrawer({
+        toggle: groupToggle,
+        drawer: groupDrawer,
+        backdrop: drawerBackdrop,
+        closeButton: drawerClose,
+        // lets the page close the settings menu, which the menu's backdrop would cover
+        openedEvent: 'groupDrawerOpened'
+    });
     groupToggle.disabled = false;
-    groupToggle.addEventListener('click', () => setGroupDrawerOpen(!isGroupDrawerOpen()));
-    drawerBackdrop.addEventListener('click', () => setGroupDrawerOpen(false));
-    drawerClose.addEventListener('click', () => setGroupDrawerOpen(false));
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'Escape') {
-            setGroupDrawerOpen(false);
-        }
-    });
-    // Close the menu when the focus leaves it, such as for the search bar beside it in the
-    // header, whose suggestions would open under the menu's backdrop
-    document.addEventListener('focusin', (e) => {
-        if (e.target !== groupToggle && !groupDrawer.contains(e.target)) {
-            setGroupDrawerOpen(false);
-        }
-    });
+    groupToggle.addEventListener('click', () => groupMenu.setOpen(!groupMenu.isOpen()));
     window.addEventListener('selectionChanged', (e) => renderSelected(e.detail));
 }

@@ -30,11 +30,11 @@
  *   arrow keys, + and -            pan and zoom while the canvas has the focus
  *   tap or click                   dispatched as a 'tap' event, for picking things in the sky
  *
- * Events: 'start' and 'end' around a drag or pinch, 'change' when the azimuth, altitude or
- * field of view changed (dispatched from update()), and 'tap' with { clientX, clientY,
+ * Events: 'start' and 'end' around a drag or pinch, and 'tap' with { clientX, clientY,
  * pointerType }.
  */
 import * as THREE from 'three';
+import { easeInOutCubic, prefersReducedMotion } from './motion.js';
 
 const DEG = Math.PI / 180;
 
@@ -76,6 +76,9 @@ const ZOOM_EASE_SECONDS = 0.08;
 const KEY_PAN_RATE = 0.5;
 const KEY_ZOOM_RATE = 1;
 
+// How long lookAt() takes to turn the view (seconds)
+const LOOK_SECONDS = 0.9;
+
 const PAN_KEYS = {
     ArrowLeft: [-1, 0],
     ArrowRight: [1, 0],
@@ -96,16 +99,10 @@ const ZOOM_IN_KEYS = new Set(['+', '=', 'Add']);
 const ZOOM_OUT_KEYS = new Set(['-', '_', 'Subtract']);
 
 const _ray = new THREE.Vector3();
-const _local = new THREE.Vector3();
 const _azimuthTurn = new THREE.Quaternion();
 const _altitudeTurn = new THREE.Quaternion();
-const _inverseFrame = new THREE.Quaternion();
 const X_AXIS = new THREE.Vector3(1, 0, 0);
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
-
-function easeInOutCubic(x) {
-    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-}
 
 // Azimuth in [0, 360)
 function wrapAzimuth(azimuth) {
@@ -115,10 +112,6 @@ function wrapAzimuth(azimuth) {
 // The signed turn (degrees, -180..180) from one azimuth to another, the short way round
 function azimuthDelta(from, to) {
     return ((to - from) % 360 + 540) % 360 - 180;
-}
-
-function prefersReducedMotion() {
-    return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 }
 
 export class SkyViewControls extends THREE.EventDispatcher {
@@ -135,7 +128,6 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.fov = SkyViewControls.defaultFov(camera.aspect);
         this.targetFov = this.fov;     // the wheel and keys ease fov toward this
 
-        this.enabled = true;
         this.isDragging = false;       // a drag or pinch is under way ('start' was dispatched)
 
         this.pointers = new Map();     // pointerId -> { x, y } (client pixels), while pressed
@@ -151,8 +143,6 @@ export class SkyViewControls extends THREE.EventDispatcher {
         // frame, which would force a layout)
         this.rect = null;
 
-        // what the last 'change' event reported
-        this.reported = { azimuth: NaN, altitude: NaN, fov: NaN };
         this.appliedFov = NaN;         // the fov the projection matrix was made with
 
         this.onPointerDown = this.onPointerDown.bind(this);
@@ -199,13 +189,13 @@ export class SkyViewControls extends THREE.EventDispatcher {
 
     // Turn smoothly to look along a direction in the scene (a unit vector), the short way
     // round in azimuth. The field of view is left as it is. Any drag cancels it.
-    lookAt(direction, { duration = 900 } = {}) {
+    lookAt(direction) {
         const { azimuth, altitude } = this.observer.altAz(direction);
         const toAltitude = THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, MAX_ALTITUDE);
         // straight up, the azimuth is undefined: keep facing the same way
         const toAzimuth = altitude > 89.99 ? this.azimuth : azimuth;
         this.stopMotion();
-        if (duration <= 0 || prefersReducedMotion()) {
+        if (prefersReducedMotion()) {
             this.animation = null;
             this.azimuth = wrapAzimuth(toAzimuth);
             this.altitude = toAltitude;
@@ -214,7 +204,6 @@ export class SkyViewControls extends THREE.EventDispatcher {
         }
         this.animation = {
             elapsed: 0,
-            duration: duration / 1000,
             fromAzimuth: this.azimuth,
             turnAzimuth: azimuthDelta(this.azimuth, toAzimuth),
             fromAltitude: this.altitude,
@@ -222,18 +211,9 @@ export class SkyViewControls extends THREE.EventDispatcher {
         };
     }
 
-    // Unit vector in the scene along the middle of the view
-    getViewDirection(target = new THREE.Vector3()) {
-        return this.observer.directionAt(this.azimuth, this.altitude, target);
-    }
-
     // Where the view is pointing, for the page's readout ("Looking NE · 42° up")
     get viewAltAz() {
         return { azimuth: this.azimuth, altitude: this.altitude, fov: this.fov };
-    }
-
-    get isAnimating() {
-        return this.animation !== null;
     }
 
     // ---- Per frame ------------------------------------------------------------------------
@@ -245,7 +225,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
         if (this.animation) {
             const a = this.animation;
             a.elapsed += dt;
-            const t = Math.min(1, a.elapsed / a.duration);
+            const t = Math.min(1, a.elapsed / LOOK_SECONDS);
             const eased = easeInOutCubic(t);
             this.azimuth = wrapAzimuth(a.fromAzimuth + a.turnAzimuth * eased);
             this.altitude = THREE.MathUtils.lerp(a.fromAltitude, a.toAltitude, eased);
@@ -256,14 +236,6 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.updateInertia(dt);
         this.updateZoom(dt);
         this.applyOrientation();
-
-        const r = this.reported;
-        if (r.azimuth !== this.azimuth || r.altitude !== this.altitude || r.fov !== this.fov) {
-            r.azimuth = this.azimuth;
-            r.altitude = this.altitude;
-            r.fov = this.fov;
-            this.dispatchEvent({ type: 'change' });
-        }
     }
 
     // The arrow keys pan by a share of the view's height per second; + and - zoom
@@ -470,7 +442,6 @@ export class SkyViewControls extends THREE.EventDispatcher {
     // ---- Pointer input --------------------------------------------------------------------
 
     onPointerDown(event) {
-        if (!this.enabled) return;
         // the primary mouse button only; any pen or finger
         if (event.pointerType === 'mouse' && event.button !== 0) return;
         if (this.pointers.size >= 2) return; // a third finger is ignored
@@ -674,7 +645,6 @@ export class SkyViewControls extends THREE.EventDispatcher {
     // ---- Wheel and keyboard ---------------------------------------------------------------
 
     onWheel(event) {
-        if (!this.enabled) return;
         event.preventDefault();
         // pixels, whatever unit the device scrolls in
         const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 400 : 1;
@@ -693,7 +663,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
     }
 
     onKeyDown(event) {
-        if (!this.enabled || event.altKey || event.ctrlKey || event.metaKey) return;
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
         const key = event.key;
         if (!(key in PAN_KEYS) && !ZOOM_IN_KEYS.has(key) && !ZOOM_OUT_KEYS.has(key)) return;
         event.preventDefault();

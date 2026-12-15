@@ -29,15 +29,13 @@
  * Until it comes, or if it can't be had, the horizon is level and the ground a level plain.
  */
 import * as THREE from 'three';
-import Stats from 'three/addons/libs/stats.module.js';
-import { populateButtonGroup, setButtonState } from './buttonGroup.js';
+import { populateButtonGroup } from './buttonGroup.js';
 import { initSatelliteSearch } from './satelliteSearch.js';
 import { initSky } from './skybox.js';
-import { renderPixelRatio } from './earth.js';
 import { Moon } from './moon.js';
-import { getMoonEphemeris } from './moonephemeris.js';
 import { SimClock } from './simClock.js';
-import { Observer, celestialToScene, temeToScene, compassPoint } from './observer.js';
+import { addStats, connectGroupButtons, initMenuControls, resizeToDisplay, updateClock } from './pageControls.js';
+import { Observer, celestialToScene, compassPoint } from './observer.js';
 import { SkyDome, limitingMagnitude } from './skyDome.js';
 import { Sun } from './sun.js';
 import { SkyViewControls } from './skyViewControls.js';
@@ -60,24 +58,18 @@ let groupMap, satellitePointer, locationPicker;
 let terrainLoader;
 
 // What the globe handed over in the address, if the page was opened from there: its time and
-// speed, if it wasn't showing the real time (viewLink.js). The place is read by initialLocation.
+// speed, if it wasn't showing the real time, and the place to see the sky from (viewLink.js)
 const viewParams = readViewParams();
 
 const now = viewParams.time ?? new Date();
 // The simulation time, shared with the satellite workers (see viewer.js)
-const clock = new SimClock(now);
-if (viewParams.speed !== null) {
-    clock.setSpeed(viewParams.speed);
-}
+const clock = new SimClock(now, viewParams.speed ?? 1);
 
-const location0 = initialLocation();
+const location0 = initialLocation(viewParams);
 const observer = new Observer(location0.latitude, location0.longitude);
 
-const mainElement = document.querySelector('main');
-const clockElement = document.getElementById('clock-time');
 const readoutElement = document.getElementById('view-readout');
 const terrainElement = document.getElementById('location-terrain');
-let previousClockValue = '';
 let previousReadout = '';
 
 const secondsPerHour = 3600;
@@ -86,13 +78,12 @@ const interactiveLayer = 1;
 // Per-frame state, kept here to avoid allocating every frame
 const celestialRotation = new THREE.Quaternion();
 const sunDirection = new THREE.Vector3(1, 0, 0);
-const moonDirection = new THREE.Vector3();
 let sunAltitude = 0;
-const _moonFromCamera = new THREE.Vector3();
+// the Moon as seen from the camera: a unit vector in the scene, and radians (updateSunAndMoon)
 const moonInSky = { direction: new THREE.Vector3(), angularRadius: 0 };
 let daylight = true;
 let lastFrameTime = performance.now();
-// drawing-buffer pixels per CSS pixel (renderPixelRatio, applied by onWindowResize)
+// drawing-buffer pixels per CSS pixel (renderPixelRatio in device.js, applied by onWindowResize)
 let drawingPixelRatio = 1;
 
 init();
@@ -135,7 +126,7 @@ function init() {
     camera.position.copy(observer.position);
 
     updateClock(now);
-    addStats();
+    stats = addStats();
 
     /* The sky */
     initSky({ sceneObj: scene }).then((sky) => {
@@ -236,8 +227,8 @@ async function initSatellites() {
     groupMap = new SkySatelliteMap(scene, interactiveLayer, clock, observer);
     groupMap.setPixelRatio(drawingPixelRatio);
 
-    window.addEventListener('displayGroup', onGroupDisplayed, false);
-    window.addEventListener('hideGroup', onGroupHidden, false);
+    // Show and hide groups as the Satellites menu asks
+    connectGroupButtons(groupMap);
 
     // The space stations, and Starlink, whose trains of satellites are a common sight from the
     // ground just after dusk
@@ -258,149 +249,38 @@ async function initSatellites() {
     });
 }
 
-function addStats() {
-    stats = new Stats();
-    stats.domElement.style.position = 'absolute';
-    stats.domElement.style.top = '3.5rem';
-    // Stats defaults to z-index 10000, which would float it above the drawers
-    stats.domElement.style.zIndex = '1';
-    mainElement.appendChild(stats.domElement);
-}
-
 function initSettingsMenu() {
-    // Same menu as the satellites page (viewer.js), with the sky view's own toggles
-    const settingsMenu = document.querySelector('.settings-menu');
-    const toggleButton = document.querySelector('.menu-toggle');
-    const menuToggle = document.getElementById('arrowicon-down');
     const timeInput = document.getElementById('time-input');
 
-    function closeMenu() {
-        settingsMenu.classList.add('hidden');
-        menuToggle.classList.remove('on');
-    }
-
-    toggleButton.addEventListener('click', () => {
-        settingsMenu.classList.toggle('hidden');
-        menuToggle.classList.toggle('on');
-        if (!settingsMenu.classList.contains('hidden')) {
+    // Same menu as the satellites page (viewer.js), with the sky view's own time controls and
+    // toggles. The time input follows the clock whenever the menu opens or the time is set.
+    const menu = initMenuControls({
+        clock,
+        groupMap,
+        getSkybox: () => skybox,
+        viewParams,
+        onTimeChange: () => {
             timeInput.value = toLocalInputValue(clock.now());
         }
     });
 
-    // On narrow screens the drawers cover this menu, so close it when either opens
-    window.addEventListener('groupDrawerOpened', closeMenu);
-    window.addEventListener('locationDrawerOpened', closeMenu);
-
-    const speedStates = new Map([
-        [1, '1 sec/s'],
-        [10, '10 sec/s'],
-        [30, '30 sec/s'],
-        [60, '1 min/s'],
-        [300, '5 min/s'],
-        [1800, '30 min/s'],
-        [3600, '1 hr/s']
-    ]);
-
-    const plusButton = document.getElementById('plus');
-    const minusButton = document.getElementById('minus');
-    const speedIndicator = document.getElementById('speed-indicator');
-    const realTimeButton = document.getElementById('real-time');
-    const realTimeIndicator = document.getElementById('real-time-indicator');
-    const projectedIndicator = document.getElementById('projected-indicator');
-
     const hourBackButton = document.getElementById('hour-back');
     const hourForwardButton = document.getElementById('hour-forward');
 
-    const starsButton = document.getElementById('stars');
     const daylightButton = document.getElementById('daylight');
     const labelsButton = document.getElementById('labels');
     const gridButton = document.getElementById('grid');
-    const showAllButton = document.getElementById('show-all');
-    const hideAllButton = document.getElementById('hide-all');
-
-    function setRealTime(isRealTime) {
-        if (isRealTime) {
-            clock.setRealTime();
-            realTimeIndicator.classList.add('on');
-            projectedIndicator.classList.remove('on');
-            realTimeButton.classList.add('off');
-            realTimeButton.disabled = true;
-        } else {
-            realTimeIndicator.classList.remove('on');
-            projectedIndicator.classList.add('on');
-            realTimeButton.classList.remove('off');
-            realTimeButton.disabled = false;
-        }
-        timeInput.value = toLocalInputValue(clock.now());
-    }
-
-    function updateSpeed(currentIndex) {
-        speedIndicator.innerHTML = speedStates.get(clock.speed);
-
-        if (currentIndex >= speedStates.size - 1) {
-            plusButton.disabled = true;
-            plusButton.classList.add('off');
-        } else {
-            plusButton.disabled = false;
-            plusButton.classList.remove('off');
-        }
-        if (currentIndex <= 0) {
-            minusButton.disabled = true;
-            minusButton.classList.add('off');
-        } else {
-            minusButton.disabled = false;
-            minusButton.classList.remove('off');
-            setRealTime(false);
-        }
-    }
-
-    plusButton.addEventListener('click', () => {
-        const keys = Array.from(speedStates.keys());
-        const currentIndex = keys.indexOf(clock.speed);
-        if (currentIndex < keys.length - 1) {
-            clock.setSpeed(keys[currentIndex + 1]);
-            updateSpeed(currentIndex + 1);
-        }
-    });
-
-    minusButton.addEventListener('click', () => {
-        const keys = Array.from(speedStates.keys());
-        const currentIndex = keys.indexOf(clock.speed);
-        if (currentIndex > 0) {
-            clock.setSpeed(keys[currentIndex - 1]);
-            updateSpeed(currentIndex - 1);
-        }
-    });
-
-    realTimeButton.addEventListener('click', () => {
-        setRealTime(true);
-        updateSpeed(0);
-    });
 
     // An hour is a more useful step than a day from the ground: a day later the sky looks
     // almost the same, an hour later the stars have turned 15 degrees
-    function jumpTime(hours) {
-        clock.shift(hours * secondsPerHour * 1000);
-        setRealTime(false);
-    }
-
-    hourBackButton.addEventListener('click', () => jumpTime(-1));
-    hourForwardButton.addEventListener('click', () => jumpTime(1));
+    hourBackButton.addEventListener('click', () => menu.shiftTime(-secondsPerHour * 1000));
+    hourForwardButton.addEventListener('click', () => menu.shiftTime(secondsPerHour * 1000));
 
     // Go to a time typed or picked in the browser's time zone, keeping the current speed
     timeInput.addEventListener('change', () => {
         const target = fromLocalInputValue(timeInput.value);
         if (target === null) return;
-        clock.shift(target.getTime() - clock.now().getTime());
-        setRealTime(false);
-    });
-
-    starsButton.addEventListener('click', () => {
-        if (skybox !== undefined) {
-            skybox.toggleStars();
-            const starry = skybox.isStarry();
-            starsButton.innerHTML = starry ? 'Hide Stars' : 'Show Stars';
-        }
+        menu.shiftTime(target.getTime() - clock.now().getTime());
     });
 
     daylightButton.addEventListener('click', () => {
@@ -420,29 +300,6 @@ function initSettingsMenu() {
         labels.setGridVisible(!labels.gridVisible);
         gridButton.innerHTML = labels.gridVisible ? 'Hide Grid' : 'Show Grid';
     });
-
-    showAllButton.addEventListener('click', async () => {
-        await groupMap.toggleAllGroups(true);
-        const groupButtons = document.querySelector('.button-flex').children;
-        for (const button of groupButtons) {
-            setButtonState(button, true);
-        }
-    });
-
-    hideAllButton.addEventListener('click', async () => {
-        await groupMap.toggleAllGroups(false);
-        const groupButtons = document.querySelector('.button-flex').children;
-        for (const button of groupButtons) {
-            setButtonState(button, false);
-        }
-    });
-
-    // Opened from the globe at its time (viewLink.js): show the speed that was handed over,
-    // and that the time isn't the real one
-    if (viewParams.time !== null || viewParams.speed !== null) {
-        updateSpeed(Array.from(speedStates.keys()).indexOf(clock.speed));
-        setRealTime(false);
-    }
 }
 
 // <input type="datetime-local"> values are local wall-clock times like "2026-12-11T19:30"
@@ -459,31 +316,10 @@ function fromLocalInputValue(value) {
     return new Date(y, mo - 1, d, h, mi);
 }
 
-/* Button group event handlers (Show/Hide Satellites) */
-function onGroupDisplayed(event) {
-    const groupUrl = event.detail;
-    if (groupMap.hasGroup(groupUrl)) {
-        groupMap.displayGroup(groupUrl);
-    } else {
-        groupMap.onInitGroup(groupUrl);
-    }
-}
-
-function onGroupHidden(event) {
-    groupMap.hideGroup(event.detail);
-}
-
 function onWindowResize() {
-    const canvas = renderer.domElement;
-    const pixelRatio = renderPixelRatio();
-    const width = Math.floor(canvas.clientWidth * pixelRatio);
-    const height = Math.floor(canvas.clientHeight * pixelRatio);
-    const needsResize = canvas.width !== width || canvas.height !== height;
-    if (needsResize) {
-        renderer.setSize(width, height, false);
-        camera.aspect = width / height;
-        camera.updateProjectionMatrix();
-        drawingPixelRatio = width / Math.max(1, canvas.clientWidth);
+    if (resizeToDisplay(renderer, camera)) {
+        const canvas = renderer.domElement;
+        drawingPixelRatio = canvas.width / Math.max(1, canvas.clientWidth);
         labels?.onResize();
         groupMap?.setPixelRatio(drawingPixelRatio);
     }
@@ -491,8 +327,9 @@ function onWindowResize() {
 
 // The Sun and the Moon for this time: where they are in the scene and the sky
 function updateSunAndMoon(date) {
-    const { sunPosition } = getMoonEphemeris(date);
-    temeToScene(sunPosition, sunDirection).normalize();
+    // puts the Moon in its place, and leaves the Sun's position, which lights it, in its material
+    moon.update(date);
+    sunDirection.copy(moon.moonMaterial.uniforms.sunPosition.value).normalize();
     // The Sun is far enough away to be in the same direction from everywhere on Earth
     sunAltitude = observer.altAz(sunDirection).altitude;
 
@@ -500,13 +337,17 @@ function updateSunAndMoon(date) {
     // the ground covers the Sun's disk once it has set, but not the glare around it
     sun.visible = !daylight && sunAltitude > -1;
 
-    moon.update(date);
     // so the Sun's disk goes out behind the Moon in a solar eclipse
     skyDome.setMoon(moon.moon.position, moon.parameters.radius);
     sun.setMoon(moon.moon.position, moon.parameters.radius);
     moonOccluder.position.copy(moon.moon.position);
-    moonDirection.copy(moon.moon.position).sub(camera.position).normalize();
-    labels.setLabel('moon', 'Moon', moonDirection, 'sky-label-planet');
+
+    // The Moon as the camera sees it, for its label and for the planets that go behind it
+    moonInSky.direction.subVectors(moon.moon.position, camera.position);
+    const moonDistance = moonInSky.direction.length();
+    moonInSky.direction.divideScalar(moonDistance);
+    moonInSky.angularRadius = Math.asin(Math.min(1, moon.parameters.radius / moonDistance));
+    labels.setLabel('moon', 'Moon', moonInSky.direction, 'sky-label-planet');
 }
 
 function animate() {
@@ -541,10 +382,6 @@ function animate() {
     // drawing-buffer pixels per radian at the middle of the view, for the planets' true sizes
     const pixelsPerRadian = renderer.domElement.height /
         (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
-    _moonFromCamera.subVectors(moon.moon.position, camera.position);
-    const moonDistance = _moonFromCamera.length();
-    moonInSky.angularRadius = Math.asin(Math.min(1, moon.parameters.radius / moonDistance));
-    moonInSky.direction.copy(_moonFromCamera).divideScalar(moonDistance);
     planets.update(date, camera, celestialRotation,
         limitingMagnitude(daylight ? sunAltitude : -90), pixelsPerRadian, moonInSky);
     labels.update();
@@ -554,17 +391,6 @@ function animate() {
 
     renderer.render(scene, camera);
     requestAnimationFrame(animate);
-}
-
-function updateClock(date) {
-    const utcDate = date.toUTCString().split(' ').slice(1, 4).join(' ');
-    const utcTime = date.toISOString().split('T')[1].split('.')[0];
-    const newClockValue = `${utcDate} ${utcTime} Z`;
-
-    if (newClockValue !== previousClockValue) {
-        clockElement.textContent = newClockValue;
-        previousClockValue = newClockValue;
-    }
 }
 
 // Which way the view faces, e.g. "Facing NE · 42° up"

@@ -17,6 +17,7 @@
  * the fade is undone (see reset()).
  */
 import { viewUrl, writeAddress } from './viewLink.js';
+import { prefersReducedMotion } from './motion.js';
 
 // How long the scene takes to fade out before the other page is opened, and to fade in on the
 // page that opens (ms)
@@ -32,10 +33,6 @@ const READY_TIMEOUT = 2500;
 // If this page is still here this long (ms) after asking for the other one, it never came
 // (the load was stopped, or failed), so show the scene again
 const STUCK_TIMEOUT = 6000;
-
-function prefersReducedMotion() {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
 
 // Whether this page was opened by a link from the other view's page, rather than typed in,
 // reloaded or come back to with the browser's Back button

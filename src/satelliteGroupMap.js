@@ -5,7 +5,10 @@ import { OrbitManager } from './orbitManager';
 import { MessageBroker } from './messageBroker';
 import { WorkerPool } from './workerPool';
 
-function selectionKey(groupUrl, satId) {
+// The color of the satellites of a group that has no baseColor
+export const DEFAULT_GROUP_COLOR = '#c4a484';
+
+export function selectionKey(groupUrl, satId) {
     return `${groupUrl}#${satId}`;
 }
 
@@ -34,7 +37,7 @@ export class SatelliteGroupMap {
         this.instanceGeometry = geo;
 
         // All objects in the Other category have this blue color
-        this.instanceMaterial = new THREE.MeshBasicMaterial({ color: '#c4a484' });
+        this.instanceMaterial = new THREE.MeshBasicMaterial({ color: DEFAULT_GROUP_COLOR });
 
         this.workerPool = new WorkerPool();
         MessageBroker.getInstance().setWorkerPool(this.workerPool);
@@ -226,7 +229,8 @@ export class SatelliteGroupMap {
             const groupObj = this.map.get(groupUrl);
             groupObj.displayed = true;
             groupObj.mesh.instanceMatrix.needsUpdate = true;
-            groupObj.mesh.computeBoundingSphere();
+            // (the sky view's groups are points, which have no bounding sphere of their own)
+            groupObj.mesh.computeBoundingSphere?.();
             this.scene.add(groupObj.mesh);
             groupObj.orbitManager.showOrbits();
 

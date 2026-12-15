@@ -27,6 +27,9 @@
 import * as THREE from 'three';
 import gstime from './gstime.js';
 import { formatLocation } from './observer.js';
+import { round4 } from './viewLink.js';
+import { easeInOutCubic, prefersReducedMotion } from './motion.js';
+import { projectToClient } from './projection.js';
 
 // A press that moves farther than this (CSS pixels) is a drag, as in hoverIntentHandler.js
 const DRAG_DISTANCE = 6;
@@ -52,20 +55,6 @@ const CARD_MARGIN = 8;
 const DEG = Math.PI / 180;
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
 const ORIGIN = new THREE.Vector3();
-
-// Rounds to 4 decimal places (about 11 m on the ground), as locationPicker.js does. Also turns
-// -0 into 0, so it doesn't show as "-0".
-function round4(value) {
-    return Math.round(value * 1e4) / 1e4 + 0;
-}
-
-function easeInOutCubic(x) {
-    return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
-}
-
-function prefersReducedMotion() {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
 
 export class GroundMarker {
     /* renderer, camera, controls   the globe's, from viewer.js
@@ -140,7 +129,7 @@ export class GroundMarker {
 
         // Scratch objects reused every frame
         this.position = new THREE.Vector3();
-        this.projected = new THREE.Vector3();
+        this.projected = new THREE.Vector2();
         this.direction = new THREE.Vector3();
         this.turn = new THREE.Quaternion();
         this.partialTurn = new THREE.Quaternion();
@@ -453,18 +442,14 @@ export class GroundMarker {
         // On the far side of the globe, the pin is out of sight. It is on the near side when
         // the ground there faces the camera.
         let visible = position.dot(camera.position) > position.lengthSq();
-        let x = 0;
-        let y = 0;
         if (visible) {
             camera.updateMatrixWorld();
-            const projected = this.projected.copy(position).project(camera);
             const rect = this.canvasRect;
-            x = rect.left + (projected.x + 1) / 2 * rect.width;
-            y = rect.top + (1 - projected.y) / 2 * rect.height;
+            const at = projectToClient(position, camera, rect, this.projected);
             // in the part of the canvas that is in the window (the canvas runs on below it)
-            visible = Math.abs(projected.z) <= 1 &&
-                x >= rect.left && x <= Math.min(rect.left + rect.width, window.innerWidth) &&
-                y >= rect.top && y <= Math.min(rect.top + rect.height, window.innerHeight);
+            visible = at !== null &&
+                at.x >= rect.left && at.x <= Math.min(rect.left + rect.width, window.innerWidth) &&
+                at.y >= rect.top && at.y <= Math.min(rect.top + rect.height, window.innerHeight);
         }
 
         this.pin.hidden = !visible;
@@ -474,6 +459,7 @@ export class GroundMarker {
         if (!visible) {
             return;
         }
+        const { x, y } = this.projected;
         this.pin.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px)`;
         if (showCard) {
             this.placeCard(x, y);

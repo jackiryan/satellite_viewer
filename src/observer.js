@@ -60,7 +60,7 @@ function landTextures(panorama) {
     };
 }
 
-// Same km -> scene unit conversion as satelliteWorker.js and moon.js (Earth's radius of 5 = 6371 km)
+// Same km -> scene unit conversion as satelliteWorker.js (Earth's radius of 5 = 6371 km)
 export const KM_TO_SCENE = 5 / 6371;
 
 // WGS84 ellipsoid
@@ -87,7 +87,7 @@ export function geodeticToEcef(latitudeDeg, longitudeDeg, heightKm = 0) {
     ];
 }
 
-// The same TEME -> scene axes as satelliteWorker.js and moon.js
+// The same TEME -> scene axes as satelliteWorker.js
 export function temeToScene(v, target = new THREE.Vector3()) {
     return target.set(v[0], v[2], -v[1]);
 }
@@ -281,15 +281,6 @@ export class Observer {
     // Altitude (degrees) of the horizon at an azimuth (degrees): 0 for the level horizon
     horizonAltitude(azimuthDeg) {
         return this.terrain === null ? 0 : Math.asin(horizonSineAt(this.horizonSines, azimuthDeg * DEG)) / DEG;
-    }
-
-    // Altitude (degrees) of something at a position in the scene, seen from the observer
-    altitudeOf(position) {
-        const dx = position.x - this.position.x;
-        const dy = position.y - this.position.y;
-        const dz = position.z - this.position.z;
-        const u = dx * this.up.x + dy * this.up.y + dz * this.up.z;
-        return Math.asin(THREE.MathUtils.clamp(u / Math.hypot(dx, dy, dz), -1, 1)) / DEG;
     }
 }
 

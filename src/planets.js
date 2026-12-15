@@ -1,6 +1,6 @@
-/* planets.js - positions, brightness and phase of the five naked-eye planets (Mercury,
- * Venus, Mars, Jupiter, Saturn) as seen from the center of the Earth, for drawing them on
- * the sky view.
+/* planets.js - positions and brightness of the five naked-eye planets (Mercury, Venus,
+ * Mars, Jupiter, Saturn) as seen from the center of the Earth, for drawing them on the sky
+ * view.
  *
  * Frame: directions are returned in the ICRS/J2000 equatorial frame that the star map uses
  * (x toward RA 0h, z toward the north celestial pole; see skyCoords.js), as plain [x, y, z]
@@ -37,17 +37,14 @@
  *               IAU pole of Saturn, Archinal et al. 2018). Mars leaves out the small
  *               (~0.1 mag) corrections for which face of the planet is turned toward us.
  *   Constants   J2000 obliquity 84381.406 arcsec (IAU 2006, as in skyCoords.js); light
- *               time for 1 au = 499.004784 s (IAU 2012 au); TT - UTC as in moonephemeris.js.
+ *               time for 1 au = 499.004784 s (IAU 2012 au); TT - UTC from moonephemeris.js
+ *               (the elements are in TDB, which differs from TT by under 2 ms).
  */
+import { timeSinceJ2000 } from './moonephemeris.js';
 
 const DEG = Math.PI / 180;
 const ARCSEC = DEG / 3600;
 const TWO_PI = 2 * Math.PI;
-
-// TT - UTC = 32.184 s + 37 leap seconds. Constant since 2017-01-01; add 1 s here if the
-// IERS ever announces another leap second. (Same constant as moonephemeris.js; the elements
-// are in TDB, which differs from TT by under 2 ms.)
-const TT_MINUS_UTC_SECONDS = 69.184;
 
 // Mean obliquity of the ecliptic at J2000 (IAU 2006), the angle between the ecliptic frame
 // of the elements and the equatorial frame of the star map.
@@ -171,14 +168,6 @@ export const PLANETS = [
     { name: 'Saturn', color: '#e6d29c' }    // pale gold
 ];
 
-/* --------------------------------------------------------------------------- time */
-
-// Julian centuries of Terrestrial Time since J2000.0 (2000-01-01 12:00 TT).
-function centuriesSinceJ2000(date) {
-    const days = (date.getTime() / 1000 + TT_MINUS_UTC_SECONDS) / 86400 + 2440587.5 - 2451545.0;
-    return days / 36525;
-}
-
 /* ------------------------------------------------------------------------ orbits */
 
 // Angle reduced to the range -pi..pi.
@@ -292,16 +281,16 @@ const _planet = new Float64Array(3);
  * Where the five naked-eye planets appear from the center of the Earth.
  *
  * @param {Date} date - UTC time, e.g. the scene time from viewer.js
- * @returns {{name: string, direction: number[], distanceAu: number, magnitude: number,
- *   phase: number}[]} one entry per planet, in the order of PLANETS:
+ * @returns {{name: string, direction: number[], distanceAu: number, magnitude: number}[]}
+ *   one entry per planet, in the order of PLANETS:
  *   direction: geocentric unit vector [x, y, z] in J2000 equatorial (ICRS) axes, x toward
  *     RA 0h and z toward the north celestial pole, corrected for light time;
  *   distanceAu: distance from the Earth's center in au (when the light left the planet);
- *   magnitude: apparent visual magnitude (Mallama & Hilton 2018; Saturn with rings);
- *   phase: illuminated fraction of the disk, 0 (new) to 1 (full).
+ *   magnitude: apparent visual magnitude (Mallama & Hilton 2018; Saturn with rings).
  */
 export function getPlanetPositions(date) {
-    const T = centuriesSinceJ2000(date);
+    // Julian centuries of Terrestrial Time since J2000.0
+    const T = timeSinceJ2000(date).centuries;
     const earth = heliocentricPosition(EARTH_MOON_BARYCENTER, T, _earth);
     const results = new Array(ORBITS.length);
 
@@ -328,11 +317,10 @@ export function getPlanetPositions(date) {
         ];
 
         // Phase angle at the planet, between the directions to the Sun (-p) and to the
-        // Earth (-g). The lit fraction of the disk follows from it.
+        // Earth (-g)
         const cosAlpha = Math.max(-1, Math.min(1,
             (p[0] * gx + p[1] * gy + p[2] * gz) / (sunDistance * distance)));
         const alpha = Math.acos(cosAlpha) / DEG;
-        const phase = (1 + cosAlpha) / 2;
 
         let absolute;
         switch (i) {
@@ -353,8 +341,7 @@ export function getPlanetPositions(date) {
             name: PLANETS[i].name,
             direction,
             distanceAu: distance,
-            magnitude: absolute + 5 * Math.log10(sunDistance * distance),
-            phase
+            magnitude: absolute + 5 * Math.log10(sunDistance * distance)
         };
     }
     return results;

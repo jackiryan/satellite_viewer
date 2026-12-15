@@ -19,6 +19,7 @@
  */
 import * as THREE from 'three';
 import { getPlanetPositions, PLANETS } from './planets.js';
+import { AU_KM } from './moonephemeris.js';
 import planetVertexShader from './shaders/skyview/planetVertex.glsl';
 import planetFragmentShader from './shaders/skyview/planetFragment.glsl';
 
@@ -40,7 +41,6 @@ const DIAMETER_KM = {
     Jupiter: 142984,
     Saturn: 120536
 };
-const KM_PER_AU = 149597870.7;
 
 // A point of light is never drawn narrower than this, in drawing-buffer pixels (the radius of
 // its core): a planet's disk is far under a pixel at most zooms, but on screen the light still
@@ -71,7 +71,6 @@ export class PlanetMarkers {
     constructor({ scene, labels }) {
         this.scene = scene;
         this.labels = labels;
-        this.visible = true;
 
         const count = PLANETS.length;
         this.geometry = new THREE.BufferGeometry();
@@ -135,8 +134,6 @@ export class PlanetMarkers {
     //   moon               optional { direction, angularRadius }: the Moon as seen from the
     //                      camera (a unit vector in the scene, radians), to hide planets it covers
     update(date, camera, celestialQuat, limitingMagnitude, pixelsPerRadian, moon) {
-        if (!this.visible) return;
-
         const time = date.getTime();
         if (!(Math.abs(time - this.computedAt) < RECOMPUTE_MS)) {
             this.computedAt = time;
@@ -146,7 +143,7 @@ export class PlanetMarkers {
                 // J2000 -> the star map's world: (x, z, -y)
                 planet.world.set(x, z, -y);
                 planet.magnitude = magnitude;
-                planet.angularRadius = 0.5 * DIAMETER_KM[planet.name] / (distanceAu * KM_PER_AU);
+                planet.angularRadius = 0.5 * DIAMETER_KM[planet.name] / (distanceAu * AU_KM);
             });
         }
 
@@ -179,26 +176,13 @@ export class PlanetMarkers {
         this.geometry.attributes.radius.needsUpdate = true;
     }
 
-    // The planets as last drawn: name, scene direction, magnitude and visibility (0-1), e.g.
-    // for picking one with a tap
-    getPlanets() {
-        return this.planets;
-    }
-
-    setVisible(visible) {
-        this.visible = visible;
-        this.points.visible = visible;
-        if (!visible) {
-            for (const planet of this.planets) {
-                this.labels?.setLabel(planet.labelId, planet.name, null, 'sky-label-planet');
-            }
-        }
-    }
-
     dispose() {
         this.scene.remove(this.points);
         this.geometry.dispose();
         this.material.dispose();
-        for (const planet of this.planets) this.labels?.removeLabel(planet.labelId);
+        // hide the labels (they stay with SkyLabels)
+        for (const planet of this.planets) {
+            this.labels?.setLabel(planet.labelId, planet.name, null, 'sky-label-planet');
+        }
     }
 }
