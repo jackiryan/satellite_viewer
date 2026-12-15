@@ -36,9 +36,12 @@ export const SEA = {
     // drifting downwind rather than waves: a few short waves with straight crests show as
     // lines crossing in a net.
     longestRipple: 2,
-    // How rough the sea is: the mean square slope of all the waves together. 0.01 is nearly
-    // calm, with a clear mirror of the sky and a tight, bright sun path; 0.03 a fresh breeze;
-    // 0.06 a rough sea, dark toward the horizon, its glitter spread wide.
+    // How rough the sea is: the mean square slope of all the waves together, which with
+    // `ripples` below is the whole sea's. Cox and Munk (1954), from the Sun's glitter, found
+    // the whole sea's to be about 0.003 + 0.00512 times the wind's speed (m/s). So 0.01 is a
+    // light breeze (2 m/s), with a clear mirror of the sky and a tight, bright sun path; 0.022
+    // a gentle breeze (4.5 m/s); 0.03 a moderate breeze (6 m/s); 0.06 a strong breeze
+    // (12 m/s), dark toward the horizon, its glitter spread wide.
     roughness: 0.022,
     // The way the waves travel toward (degrees from north through east), and how far either
     // side of it (degrees) the shortest of them stray. The longest keep within a fifth of that
