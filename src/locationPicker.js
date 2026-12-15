@@ -514,8 +514,8 @@ export class LocationPicker {
         for (const button of this.places) {
             const latitude = Number(button.dataset.latitude);
             const longitude = Number(button.dataset.longitude);
-            // the coordinates shown on the button, in the same format as everywhere else
-            button.querySelector('.group-count').textContent = formatLocation(latitude, longitude);
+            // the button says only the place's name: where that is shows when it is pointed at
+            button.title = formatLocation(latitude, longitude);
             button.addEventListener('click', () => this.pick(latitude, longitude));
         }
     }

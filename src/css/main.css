@@ -1560,11 +1560,6 @@ a, button, input, select {
     text-align: left;
 }
 
-.location-place .group-count {
-    flex-shrink: 0;
-    white-space: nowrap;
-}
-
 /* On phones the pin has to fit in the header between the "Satellites" button and the clock.
    So that "Satellites" is never narrower than a finger (40px, where the pin used to leave it
    24px), the two buttons stand closer together here, and on the narrower phones the pin is
