@@ -10,7 +10,7 @@ import { mobileAndSafariCheck } from './device.js';
 // moonephemeris.js returns TEME vectors (z = north), in km. The scene uses the same axes as
 // satelliteWorker.js and sunangle.js, scene (x, y, z) = TEME (x, z, -y), and the same units
 // (the Earth's radius of 5 = 6371 km).
-import { KM_TO_SCENE, temeToScene } from './observer.js';
+import { KM_TO_SCENE, temeToScene } from './frames.js';
 import moonVertexShader from './shaders/moon/moonVertex.glsl';
 import moonFragmentShader from './shaders/moon/moonFragment.glsl';
 

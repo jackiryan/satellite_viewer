@@ -12,7 +12,7 @@
  * and the planets are J2000 (ICRF), so they are turned into the scene by celestialToScene.
  *
  * Drawing order (lowest renderOrder first, opaque objects before transparent ones):
- *   -2    stars and Milky Way (skybox.js)
+ *   -2    stars and Milky Way (skybox.js), except in full daylight, which leaves nothing of them
  *   -1.5  a black disk behind the Moon, so stars don't show through it
  *   -1    the daylight sky and the Sun's disk, which fade out the stars (skyDome.js)
  *    0.5  the Moon, added to the sky so its dark side shows the sky behind it
@@ -27,6 +27,8 @@
  * applyTerrain below), so the Sun and the satellites set behind the mountains. With it comes a
  * picture of the land below the skyline (terrainPanorama.js), which the ground is lit from.
  * Until it comes, or if it can't be had, the horizon is level and the ground a level plain.
+ * For the place the page opens at it is the last thing fetched, after the stars and the
+ * satellites (releaseTerrain).
  */
 import * as THREE from 'three';
 import { populateButtonGroup } from './buttonGroup.js';
@@ -35,17 +37,20 @@ import { initSky } from './skybox.js';
 import { Moon } from './moon.js';
 import { SimClock } from './simClock.js';
 import { addStats, connectGroupButtons, initMenuControls, resizeToDisplay, updateClock } from './pageControls.js';
-import { Observer, celestialToScene, compassPoint } from './observer.js';
-import { SkyDome, limitingMagnitude } from './skyDome.js';
+import { Observer, celestialToScene } from './observer.js';
+import { compassPoint } from './frames.js';
+import { SkyDome, limitingMagnitude, starVisibility } from './skyDome.js';
 import { Sun } from './sun.js';
 import { SkyViewControls } from './skyViewControls.js';
 import { SkyLabels } from './skyLabels.js';
 import { PlanetMarkers } from './planetMarkers.js';
 import { SkySatelliteMap } from './skySatellites.js';
+import { satelliteUpdateRate } from './satelliteRate.js';
 import { SkySatellitePointer } from './skySatellitePointer.js';
 import { LocationPicker, initialLocation } from './locationPicker.js';
 import { TerrainHorizonLoader } from './terrainHorizonLoader.js';
 import { horizonExtremes } from './terrainHorizon.js';
+import { markSkyFrame } from './perfMarks.js';
 import { readViewParams } from './viewLink.js';
 import { ViewSwitch } from './viewSwitch.js';
 // The star sphere's own vertex shader looks up the stars in model space, so the sphere can be
@@ -56,6 +61,12 @@ let camera, controls, scene, renderer, stats;
 let skybox, skyDome, moon, moonOccluder, sun, planets, labels;
 let groupMap, satellitePointer, locationPicker;
 let terrainLoader;
+// Whether the land around the observer has been asked for yet (requestTerrain), and whether
+// the stars and the satellites the page opens with have come, which it waits for
+// (releaseTerrain)
+let terrainRequested = false;
+let starsUp = false;
+let satellitesUp = false;
 
 // What the globe handed over in the address, if the page was opened from there: its time and
 // speed, if it wasn't showing the real time, and the place to see the sky from (viewLink.js)
@@ -75,6 +86,17 @@ let previousReadout = '';
 const secondsPerHour = 3600;
 const interactiveLayer = 1;
 
+// The land around the observer isn't asked for until the sky is up, or this long (ms) after
+// the page opens if it still isn't (see init)
+const TERRAIN_HOLD = 15000;
+
+// The share of the starlight that the daylight sky lets through (starVisibility in skyDome.js)
+// below which the stars aren't drawn: with the Sun more than 24 degrees up. The sky is added to
+// the stars already drawn, times that share, and so small a share of even the brightest star
+// is lost in the rounding of the sky's own color: drawn or not, every pixel comes out the
+// same. (At ten times this share a few pixels of a frame start to differ, by one step of 255.)
+const FAINTEST_STARLIGHT = 1e-8;
+
 // Per-frame state, kept here to avoid allocating every frame
 const celestialRotation = new THREE.Quaternion();
 const sunDirection = new THREE.Vector3(1, 0, 0);
@@ -82,6 +104,8 @@ let sunAltitude = 0;
 // the Moon as seen from the camera: a unit vector in the scene, and radians (updateSunAndMoon)
 const moonInSky = { direction: new THREE.Vector3(), angularRadius: 0 };
 let daylight = true;
+// whether the star sphere has been in a frame yet (see animate)
+let starsDrawn = false;
 let lastFrameTime = performance.now();
 // drawing-buffer pixels per CSS pixel (renderPixelRatio in device.js, applied by onWindowResize)
 let drawingPixelRatio = 1;
@@ -147,6 +171,8 @@ function init() {
             skybox.starMaterial.vertexShader = starsVertexShader;
             skybox.starMaterial.needsUpdate = true;
         }
+        starsUp = true;
+        releaseTerrain();
     });
 
     skyDome = new SkyDome();
@@ -185,9 +211,9 @@ function init() {
     labels.onResize();
     planets = new PlanetMarkers({ scene, labels });
 
-    // The land around the observer, for their horizon: asked for now, and each time they move
+    // The land around the observer, for their horizon: asked for once the sky is up (below),
+    // and each time they move
     terrainLoader = new TerrainHorizonLoader(applyTerrain);
-    terrainLoader.request(observer.latitude, observer.longitude, true);
 
     locationPicker = new LocationPicker({
         latitude: observer.latitude,
@@ -197,7 +223,7 @@ function init() {
             // the new place's has been worked out, or at once if it has been before
             observer.setLocation(latitude, longitude);
             if (terrainElement) terrainElement.textContent = '';
-            applyTerrain(terrainLoader.request(observer.latitude, observer.longitude));
+            requestTerrain();
             groupMap?.setObserverChanged();
             updateReadout();
         },
@@ -206,6 +232,38 @@ function init() {
     });
 
     initSatellites();
+
+    if (navigator.connection?.saveData) {
+        // no terrain will be asked for: say so from the start
+        requestTerrain();
+    } else {
+        // in case the sky is a long time coming (see releaseTerrain)
+        setTimeout(() => releaseTerrain(true), TERRAIN_HOLD);
+    }
+}
+
+// The land where the page opens is some thirty tiles, 2 to 3 MB, and nothing waits on it: the
+// horizon is level until it comes. So it is not asked for until the stars and the satellites
+// that the page opens with are in the sky (this is called as each arrives), rather than share
+// a slow connection with them, and then at a low priority; or `anyway`, when they have been
+// too long coming. If the observer has moved in the meantime, their terrain has been asked for.
+function releaseTerrain(anyway = false) {
+    if (!terrainRequested && (anyway || (starsUp && satellitesUp))) {
+        requestTerrain(true, true);
+    }
+}
+
+// Ask for the land around the observer, which applyTerrain is given when it has been worked
+// out (at once, for a place it has been worked out for before). `now` and `background` are as
+// TerrainHorizonLoader.request takes them. Nothing is asked for in a browser that has been
+// told to use less data: the horizon stays level, and the Location menu says why.
+function requestTerrain(now = false, background = false) {
+    terrainRequested = true;
+    if (navigator.connection?.saveData) {
+        if (terrainElement) terrainElement.textContent = 'Level horizon · terrain not loaded, to save data';
+        return;
+    }
+    applyTerrain(terrainLoader.request(observer.latitude, observer.longitude, now, background));
 }
 
 // Stand the observer on the land around them, with its skyline for a horizon: terrain is what
@@ -241,10 +299,16 @@ async function initSatellites() {
     // Show and hide groups as the Satellites menu asks
     connectGroupButtons(groupMap);
 
+    // the groups that the menu asks for as it is filled in: those the page opens with
+    const opening = [];
+    const noteGroup = (event) => opening.push(groupMap.whenDisplayed(event.detail));
+    window.addEventListener('displayGroup', noteGroup);
+
     // The space stations, and Starlink, whose trains of satellites are a common sight from the
     // ground just after dusk
     const defaultGroups = new Set(['Space Stations', 'Starlink']);
     await populateButtonGroup(defaultGroups).then(() => {
+        window.removeEventListener('displayGroup', noteGroup);
         initSettingsMenu();
         // Handles hover and taps on satellites, and the selectSatellite and deselectSatellite
         // events from the search bar and the Satellites menu
@@ -258,6 +322,10 @@ async function initSatellites() {
         });
         initSatelliteSearch();
     });
+
+    await Promise.all(opening);
+    satellitesUp = true;
+    releaseTerrain();
 }
 
 function initSettingsMenu() {
@@ -362,6 +430,14 @@ function updateSunAndMoon(date) {
 }
 
 function animate() {
+    // Back in view after being hidden, the satellites are still where they were when the page
+    // was left, until the workers have caught up a few milliseconds later: the frame already
+    // on the screen stays until then (SatelliteGroupMap.positionsCurrent)
+    if (groupMap !== undefined && !groupMap.positionsCurrent) {
+        requestAnimationFrame(animate);
+        return;
+    }
+
     const date = clock.now();
     const frameTime = performance.now();
     const deltaSeconds = Math.min(0.1, (frameTime - lastFrameTime) / 1000);
@@ -384,9 +460,22 @@ function animate() {
 
     updateSunAndMoon(date);
     skyDome.update(camera, observer, sunDirection, sunAltitude, renderer.toneMappingExposure);
+    if (skybox !== undefined) {
+        // Not drawn at all while the daylight leaves nothing of the stars to see: except in
+        // the first frame they are there for, which gets their shader and textures to the GPU
+        // while the page is loading, rather than in the middle of a sunset
+        skybox.visible = !daylight || starVisibility(sunAltitude) >= FAINTEST_STARLIGHT || !starsDrawn;
+        starsDrawn = true;
+    }
 
     if (groupMap !== undefined) {
         groupMap.setSunDirection(sunDirection);
+        // The workers work the satellites' positions out no more often than shows in this
+        // view at this speed: more often zoomed in or sped up (satelliteRate.js). The view's
+        // height in CSS pixels is taken from the drawing buffer's, which doesn't make the
+        // browser lay the page out again in the middle of a frame as clientHeight would.
+        groupMap.setUpdateRate(satelliteUpdateRate(clock.speed, controls.altitude, controls.fov,
+            camera.aspect, renderer.domElement.height / drawingPixelRatio));
         groupMap.update(date);
     }
 
@@ -401,6 +490,8 @@ function animate() {
     stats.update();
 
     renderer.render(scene, camera);
+    // (the stars count from when they have loaded, though by day none of them show)
+    markSkyFrame(skybox?.isStarry() === true, groupMap?.anyGroupDisplayed() === true, observer.terrain !== null);
     requestAnimationFrame(animate);
 }
 

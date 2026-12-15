@@ -24,7 +24,7 @@ const SETTLE_DELAY = 200;
 const RETRY_DELAYS = [15000, 60000];
 // This many horizons are remembered. Each comes with the picture of the land below it
 // (terrainPanorama.js), 2.8 MB in all, so this is 17 MB at most; a place that has dropped out
-// is worked out again, in a fraction of a second if the worker still has its tiles.
+// is worked out again, from tiles that the browser's cache usually still has.
 const MAX_CACHED = 6;
 
 export class TerrainHorizonLoader {
@@ -34,8 +34,8 @@ export class TerrainHorizonLoader {
         this.onTerrain = onTerrain;
         // the terrains worked out so far, by place, the least recently used first
         this.cache = new Map();
-        // the place asked for last, as { key, latitude, longitude, attempts }, while its
-        // terrain is still to come
+        // the place asked for last, as { key, latitude, longitude, background, attempts },
+        // while its terrain is still to come
         this.wanted = null;
         // the id of the last request posted to the worker; only its answer counts
         this.lastId = 0;
@@ -66,8 +66,10 @@ export class TerrainHorizonLoader {
 
     // Ask for the terrain at a place (degrees). Returns it if it is known already; otherwise
     // returns null, and onTerrain is called with it later, unless another place is asked for
-    // first or it can't be had. `now` skips the wait for the observer to stay put.
-    request(latitude, longitude, now = false) {
+    // first or it can't be had. `now` skips the wait for the observer to stay put. `background`
+    // is for a place that nobody has just picked (the one the page opens at): its tiles are
+    // fetched at a low priority, after whatever else the page is waiting for.
+    request(latitude, longitude, now = false, background = false) {
         clearTimeout(this.timer);
         this.timer = null;
         this.wanted = null;
@@ -87,7 +89,7 @@ export class TerrainHorizonLoader {
         if (this.worker === null || !(Math.abs(latitude) < MAX_TILE_LATITUDE)) {
             return null;
         }
-        this.wanted = { key, latitude, longitude, attempts: 0 };
+        this.wanted = { key, latitude, longitude, background, attempts: 0 };
         if (now) {
             this.send();
         } else {
@@ -99,9 +101,9 @@ export class TerrainHorizonLoader {
     send() {
         clearTimeout(this.timer);
         this.timer = null;
-        const { latitude, longitude } = this.wanted;
+        const { latitude, longitude, background } = this.wanted;
         this.wanted.attempts++;
-        this.worker.postMessage({ action: 'horizon', data: { id: ++this.lastId, latitude, longitude } });
+        this.worker.postMessage({ action: 'horizon', data: { id: ++this.lastId, latitude, longitude, background } });
     }
 
     onMessage({ type, id, terrain, reason }) {

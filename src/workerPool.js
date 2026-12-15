@@ -19,6 +19,11 @@ export class WorkerPool {
         }
 
         this.messageCallbacks = new Map(); // For storing callbacks by group
+
+        // The latest call to resume() while its answers are still coming in, as
+        // { id, waiting, done }, or null
+        this.resuming = null;
+        this.resumeCount = 0;
     }
 
     // Register a callback for a specific group
@@ -41,7 +46,26 @@ export class WorkerPool {
             if (callback) {
                 callback(event.data);
             }
+        } else if (type === 'resumed') {
+            const resuming = this.resuming;
+            if (resuming !== null && payload === resuming.id && --resuming.waiting === 0) {
+                this.resuming = null;
+                resuming.done();
+            }
         }
+    }
+
+    // Stop every worker's updates, for as long as the page is hidden
+    pause() {
+        this.resuming = null;
+        this.broadcast({ action: 'pause' });
+    }
+
+    // Start them again. Each worker works its positions out for the present at once, and
+    // done() is called when all of them have (not at all if pause() is called before then).
+    resume(done) {
+        this.resuming = { id: ++this.resumeCount, waiting: this.workers.length, done };
+        this.broadcast({ action: 'resume', data: { id: this.resuming.id } });
     }
 
     // Assign a group to the least busy worker

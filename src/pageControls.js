@@ -94,15 +94,22 @@ export function initMenuControls({ clock, groupMap, getSkybox, viewParams, onTim
     const toggleButton = document.querySelector('.menu-toggle');
     const menuToggle = document.getElementById('arrowicon-down');
 
+    // Show or hide the menu, and keep its tab in step: the arrow on it, and what it tells a
+    // screen reader (aria-expanded)
+    function setMenuOpen(open) {
+        settingsMenu.classList.toggle('hidden', !open);
+        menuToggle.classList.toggle('on', open);
+        toggleButton.setAttribute('aria-expanded', String(open));
+    }
+
     function closeMenu() {
-        settingsMenu.classList.add('hidden');
-        menuToggle.classList.remove('on');
+        setMenuOpen(false);
     }
 
     toggleButton.addEventListener('click', () => {
-        settingsMenu.classList.toggle('hidden');
-        menuToggle.classList.toggle('on');
-        if (!settingsMenu.classList.contains('hidden')) {
+        const open = settingsMenu.classList.contains('hidden');
+        setMenuOpen(open);
+        if (open) {
             onTimeChange?.();
         }
     });

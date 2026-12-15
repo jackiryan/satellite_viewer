@@ -23,6 +23,10 @@
  * as on the satellites page, so the Moon looks the same by day and by night instead of turning
  * into a white blob at night. Both are tied to the sun's altitude rather than measured from the
  * rendered picture, so the view doesn't pump as the camera turns toward or away from the sun.
+ *
+ * Night. Adding up the air's light along every pixel's line of sight is most of the work of a
+ * frame, and deep in the night it adds up to nothing: the shaders are told when (the uniform
+ * sunlitAir, see DARK_AIR_ALTITUDE below) and skip it, leaving the night's own faint glow.
  */
 import * as THREE from 'three';
 import { atmosphereShape, createAirColumnTable } from './atmosphereTable.js';
@@ -89,10 +93,14 @@ const EXPOSURE_CURVE = [[60, 9.5], [30, 13], [10, 16], [5, 21], [0, 38], [-3, 12
 export function skyExposure(sunAltitude) {
     const curve = EXPOSURE_CURVE;
     if (sunAltitude >= curve[0][0]) return curve[0][1];
+    // (read by index: taking the pairs apart with [a, b] = ... makes an iterator each time,
+    // every frame)
     for (let i = 1; i < curve.length; i++) {
-        const [alt, exposure] = curve[i];
+        const alt = curve[i][0];
+        const exposure = curve[i][1];
         if (sunAltitude >= alt) {
-            const [prevAlt, prevExposure] = curve[i - 1];
+            const prevAlt = curve[i - 1][0];
+            const prevExposure = curve[i - 1][1];
             const t = (sunAltitude - alt) / (prevAlt - alt);
             return exposure * Math.pow(prevExposure / exposure, t);
         }
@@ -106,6 +114,28 @@ export function skyExposure(sunAltitude) {
 export function starVisibility(sunAltitude) {
     return 1 / (1 + Math.exp((sunAltitude + 9) / 1.8));
 }
+
+/* The Sun's altitude (degrees) below which none of the air an observer on the ground can see is
+ * sunlit, and the shaders skip adding up the light it scatters (the uniform sunlitAir), which
+ * is most of the work of a frame. Below it the picture is the same to the last bit either way,
+ * because the sum comes to exactly nothing:
+ *
+ * Seen from the ground, the air that is sunlit longest after sunset is the top of the
+ * atmosphere on the horizon toward the Sun. A level line of sight reaches the top of the air
+ * an angle a = acos(R / top) round the Earth from the observer (R the Earth's radius, top the
+ * radius of the top of the air), and sunlight grazing the Earth's surface reaches up to the
+ * top of the air an angle a past the edge of the Earth's shadow. So the two meet until the Sun
+ * is 2a below the horizon: 20.2 degrees for air 100 km deep. The Earth is a hard edge in the
+ * model (sunTransmittance() in common/atmosphere.glsl gives no light at all to a point whose
+ * line to the Sun meets the ground), so past that every term of the sum is zero. Half a degree
+ * is added for good measure.
+ *
+ * The air between the eye and the land, which the ground's shader adds up, is lower and nearer
+ * and goes dark well before that. With the daylight hidden ("Hide Daylight") the ground takes
+ * no light from the air at any time of day, and skips the sum as well.
+ */
+const DARK_AIR_ALTITUDE = -(2 * Math.acos(EARTH_RADIUS / atmosphereShape(EARTH_RADIUS, PARAMETERS.atmosphereHeightScale).top)
+    * 180 / Math.PI + 0.5);
 
 // Faintest magnitude the eye can see with the sun at this altitude (degrees), for the planets,
 // which are drawn one by one (planetMarkers.js): Venus shows in a clear day sky near the sun's
@@ -135,6 +165,8 @@ function createUniforms(parameters) {
         skylight: new THREE.Uniform(p.skylight),
         skySaturation: new THREE.Uniform(p.saturation),
         daylight: new THREE.Uniform(1),
+        // 0 deep in the night, when none of the air in view is sunlit (SkyDome.update)
+        sunlitAir: new THREE.Uniform(1),
         observerUp: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
         skyExposure: new THREE.Uniform(1),
         nightSky: new THREE.Uniform(new THREE.Vector3(...p.nightSky))
@@ -266,6 +298,7 @@ export class SkyDome {
         this.uniforms.sunDirection.value.copy(sunDirection);
         this.uniforms.skyExposure.value = skyExposure(this.daylight ? sunAltitude : -90) / rendererExposure;
         this.skyMaterial.uniforms.starVisibility.value = starVisibility(sunAltitude);
+        this.uniforms.sunlitAir.value = this.daylight && sunAltitude > DARK_AIR_ALTITUDE ? 1 : 0;
     }
 
     // The land below the horizon, as the observer has it now, and the Sun's place round the

@@ -18,7 +18,9 @@
  *   - The orbit lines of the satellites page show the orbit in space, which from the ground is a
  *     confusing loop through the Earth. In their place a selected satellite gets its pass track:
  *     its path across this observer's sky, from 20 minutes before to 20 minutes after the
- *     simulation time, dashed where it has been and solid where it is going.
+ *     simulation time, dashed where it has been and solid where it is going. The paths are
+ *     worked out in passTrack.js, which keeps each one as the time moves on rather than
+ *     working it out again.
  *
  * The pass tracks, nextRise and the rise times need each satellite's orbital elements on the main
  * thread as well as in its worker. The group's entities (its TLEs) are kept for that, but satrecs
@@ -31,10 +33,11 @@
  * current time, so it stays put over the ground as a real pass does.
  */
 import * as THREE from 'three';
-import { twoline2satrec, propagate } from 'satellite.js';
+import { twoline2satrec } from 'satellite.js';
 import gstime from './gstime.js';
 import { SatelliteGroupMap, selectionKey, DEFAULT_GROUP_COLOR } from './satelliteGroupMap.js';
-import { KM_TO_SCENE } from './observer.js';
+import { KM_TO_SCENE } from './frames.js';
+import { PassTrackWindow, TRACK_MAX_PIECES, nextRiseTime } from './passTrack.js';
 import vertexShader from './shaders/skyview/satellitePointsVertex.glsl';
 import fragmentShader from './shaders/skyview/satellitePointsFragment.glsl';
 
@@ -43,224 +46,8 @@ const Y_AXIS = new THREE.Vector3(0, 1, 0);
 // The globe's radius in the scene (earth.js), for the Earth's shadow
 const EARTH_RADIUS = 5;
 
-// The pass track: how far before and after the simulation time it reaches, and how often it is
-// sampled (seconds). A low satellite crosses the sky in about 10 minutes and moves about 115 km
-// in 15 s, which the track's straight pieces follow to within a few hundred meters.
-const TRACK_BEFORE = 20 * 60;
-const TRACK_AFTER = 20 * 60;
-const TRACK_STEP = 15;
-// The track is worked out again once the simulation time has moved this far (ms) from when it
-// was last worked out. In between, only the split between where the satellite has been and
-// where it is going moves.
-const TRACK_REFRESH = 30 * 1000;
 // Dashes of the part of the track already flown (scene units, about 40 km)
 const TRACK_DASH = 0.03;
-
-// nextRise looks ahead in steps this long (ms), then narrows the rise down to this (ms). A pass
-// shorter than a step, low on the horizon, can be missed.
-const RISE_STEP = 30 * 1000;
-const RISE_TOLERANCE = 500;
-
-/* Orbits and the observer, in the Earth-fixed frame */
-
-// Position of the satellite at this time, in scene units, in the scene's axes turned back to a
-// sidereal time of zero (the Earth-fixed frame of Observer.fixedPosition), or null if SGP4
-// can't place it (it has decayed, or its elements are bad)
-function earthFixedPosition(satrec, date, target) {
-    let position;
-    try {
-        position = propagate(satrec, date)?.position;
-    } catch (error) {
-        return null;
-    }
-    if (!position || !Number.isFinite(position.x + position.y + position.z)) {
-        return null;
-    }
-    // TEME -> Earth-fixed is a turn back about the pole by the sidereal time
-    const g = gstime(date);
-    const c = Math.cos(g);
-    const s = Math.sin(g);
-    const x = c * position.x + s * position.y;
-    const y = -s * position.x + c * position.y;
-    // TEME (x, y, z) -> scene (x, z, -y), as temeToScene in observer.js
-    return target.set(x, position.z, -y).multiplyScalar(KM_TO_SCENE);
-}
-
-// How a point in the Earth-fixed frame is seen from the observer: its height above the
-// observer's level horizon plane (scene units, the sign of its altitude), and its clearance,
-// how far it is above the observer's horizon (the terrain's skyline, where known) as the sine
-// of its altitude less the horizon's in its direction, which is negative where the shader drops
-// it and the ground covers it
-function lookFromObserver(observer, fixed, target = {}) {
-    const dx = fixed.x - observer.fixedPosition.x;
-    const dy = fixed.y - observer.fixedPosition.y;
-    const dz = fixed.z - observer.fixedPosition.z;
-    const up = observer.fixedUp;
-    const north = observer.fixedNorth;
-    const east = observer.fixedEast;
-    const u = dx * up.x + dy * up.y + dz * up.z;
-    const n = dx * north.x + dy * north.y + dz * north.z;
-    const e = dx * east.x + dy * east.y + dz * east.z;
-    target.up = u;
-    target.clearance = u / Math.hypot(dx, dy, dz) - observer.horizonSine(n, e);
-    return target;
-}
-
-/* The satellite's path across the observer's sky, around the time date.
- *
- * Samples the satellite every TRACK_STEP seconds from TRACK_BEFORE seconds before date to
- * TRACK_AFTER seconds after it (date itself is always a sample), with each sample's position in
- * the scene at date: the Earth-fixed position turned with the Earth to date's sidereal time, so
- * the whole track lies over the ground as it is at date, and the sample at date is where the
- * satellite is drawn.
- *
- * Returns { segments }: the parts of the track above the horizon, each
- * { points: [{ time (ms), position }] }, cut at the horizon (the cut points are interpolated
- * between the samples on either side, in position and time: exactly for the level horizon, and
- * to a small fraction of a second where the straight piece between them meets the skyline of the
- * terrain). A track that dips below the horizon and comes back up is two segments, as is one
- * with a sample that SGP4 couldn't place; behind a mountain narrower than a step of the track,
- * the ground drawn over the track does the hiding.
- *
- * Only the observer's Earth-fixed position and axes, and their horizon, are used, so the
- * observer need not be updated to date.
- */
-export function passTrack(satrec, date, observer) {
-    const t0 = date.getTime();
-    const turn = gstime(date);
-    const fixed = new THREE.Vector3();
-    const look = {};
-
-    const samples = [];
-    const first = Math.floor(TRACK_BEFORE / TRACK_STEP);
-    const last = Math.floor(TRACK_AFTER / TRACK_STEP);
-    for (let k = -first; k <= last; k++) {
-        const time = t0 + k * TRACK_STEP * 1000;
-        if (earthFixedPosition(satrec, new Date(time), fixed) === null) {
-            samples.push({ time, position: null });
-            continue;
-        }
-        lookFromObserver(observer, fixed, look);
-        samples.push({
-            time,
-            // turned about the pole into the scene at date (as Observer.applyRotation does)
-            position: fixed.clone().applyAxisAngle(Y_AXIS, turn),
-            // height above the level horizon plane, which changes linearly along a straight
-            // piece of the track, so the level horizon can be cut exactly
-            up: look.up,
-            // above the observer's horizon where this isn't negative
-            clearance: look.clearance,
-            // in the Earth-fixed frame, to find where a piece meets the terrain's skyline
-            fixed: fixed.clone()
-        });
-    }
-
-    const segments = [];
-    let current = null;
-    const close = () => {
-        if (current !== null && current.points.length >= 2) {
-            segments.push(current);
-        }
-        current = null;
-    };
-    // the point where the piece from a to b crosses the horizon
-    const crossing = (a, b) => {
-        let f;
-        if (observer.terrain === null) {
-            f = a.up / (a.up - b.up);
-        } else {
-            // The skyline isn't a plane, so narrow down where the straight piece goes behind
-            // it by halving: 16 times takes a 15 s piece to a quarter of a millisecond
-            let from = 0;
-            let to = 1;
-            for (let i = 0; i < 16; i++) {
-                const middle = (from + to) / 2;
-                fixed.lerpVectors(a.fixed, b.fixed, middle);
-                if ((lookFromObserver(observer, fixed, look).clearance >= 0) === (a.clearance >= 0)) {
-                    from = middle;
-                } else {
-                    to = middle;
-                }
-            }
-            f = (from + to) / 2;
-        }
-        return {
-            time: a.time + f * (b.time - a.time),
-            position: new THREE.Vector3().lerpVectors(a.position, b.position, f)
-        };
-    };
-
-    let previous = null;
-    for (const sample of samples) {
-        if (sample.position === null) {
-            close();
-            previous = null;
-            continue;
-        }
-        const point = { time: sample.time, position: sample.position };
-        const above = sample.clearance >= 0;
-        if (previous === null) {
-            if (above) {
-                current = { points: [point] };
-            }
-        } else if (previous.clearance >= 0) {
-            if (above) {
-                current.points.push(point);
-            } else {
-                current.points.push(crossing(previous, sample));
-                close();
-            }
-        } else if (above) {
-            current = { points: [crossing(previous, sample), point] };
-        }
-        previous = sample;
-    }
-    close();
-
-    return { segments };
-}
-
-// The next time after date that the satellite rises above the observer's horizon (over the
-// terrain's skyline, where that is known), within maxHours, or null if it doesn't (or SGP4
-// can't place it). If it is up at date, this is the rise after it sets. Looks ahead in
-// RISE_STEP steps, then narrows the rise down by bisection.
-export function nextRiseTime(satrec, date, observer, maxHours = 24) {
-    const fixed = new THREE.Vector3();
-    const look = {};
-    // how far above the horizon it is (negative below)
-    const heightAt = (time) => {
-        if (earthFixedPosition(satrec, new Date(time), fixed) === null) {
-            return null;
-        }
-        return lookFromObserver(observer, fixed, look).clearance;
-    };
-
-    const start = date.getTime();
-    const end = start + maxHours * 3600 * 1000;
-    let previousTime = start;
-    let previousHeight = heightAt(start);
-    while (previousTime < end) {
-        const t = Math.min(previousTime + RISE_STEP, end);
-        const height = heightAt(t);
-        if (height !== null && previousHeight !== null && previousHeight < 0 && height >= 0) {
-            let below = previousTime;
-            let above = t;
-            while (above - below > RISE_TOLERANCE) {
-                const middle = (below + above) / 2;
-                const h = heightAt(middle);
-                if (h !== null && h >= 0) {
-                    above = middle;
-                } else {
-                    below = middle;
-                }
-            }
-            return new Date(Math.round(above));
-        }
-        previousTime = t;
-        previousHeight = height;
-    }
-    return null;
-}
 
 /* Stands in for a group's OrbitManager (orbitManager.js). An orbit drawn around the Earth makes
  * no sense seen from the ground, where the pass tracks take its place, but SatelliteGroupMap
@@ -331,20 +118,22 @@ export class SkySatelliteMap extends SatelliteGroupMap {
         this.scene.add(this.rings);
 
         // The pass tracks of the selected satellites, by selectionKey, as
-        // { groupUrl, satId, segments, past, future } (see computeTracks)
+        // { groupUrl, satId, path, past, future }: the satellite's path across the sky and the
+        // two lines it is drawn with (see createTrack)
         this.tracks = new Map();
         this.trackGroup = new THREE.Group();
         this.trackGroup.name = 'pass tracks';
         this.scene.add(this.trackGroup);
-        // When and for what the tracks were last worked out
-        this.trackState = { selectionVersion: -1, time: NaN, sidereal: 0, stale: true };
+        // The selection the tracks were last matched to, and whether the observer has changed
+        // since their paths were worked out
+        this.trackState = { selectionVersion: -1, stale: false };
 
         // Scratch objects
         this.position = new THREE.Vector3();
         this.lookDirection = new THREE.Vector3();
         this.altAz = { azimuth: 0, altitude: 0 };
         this.viewProjection = new THREE.Matrix4();
-        this.splitPoint = new THREE.Vector3();
+        this.trackPiece = new Float64Array(8);
     }
 
     /* Groups */
@@ -443,8 +232,8 @@ export class SkySatelliteMap extends SatelliteGroupMap {
     }
 
     // The observer has moved, or their horizon has changed (the terrain around them has been
-    // worked out): work the pass tracks out again. The page calls this whenever it changes the
-    // observer; nothing here watches for it.
+    // worked out): the pass tracks' paths are worked out again. The page calls this whenever
+    // it changes the observer; nothing here watches for it.
     setObserverChanged() {
         this.trackState.stale = true;
     }
@@ -509,32 +298,36 @@ export class SkySatelliteMap extends SatelliteGroupMap {
     updateTracks(date) {
         const now = date.getTime();
         const state = this.trackState;
-        if (state.stale || state.selectionVersion !== this.selectionVersion ||
-            !(Math.abs(now - state.time) <= TRACK_REFRESH)) {
-            this.computeTracks(date);
-            state.stale = false;
+        if (state.selectionVersion !== this.selectionVersion) {
+            this.matchTracks();
             state.selectionVersion = this.selectionVersion;
-            state.time = now;
-            state.sidereal = gstime(date);
+        }
+        if (state.stale) {
+            // the paths were worked out from where the observer stood, against the horizon
+            // they had then
+            for (const track of this.tracks.values()) {
+                track.path?.reset();
+            }
+            state.stale = false;
         }
 
-        // The tracks were drawn over the ground as it was when they were worked out; turn them
-        // with the Earth since then
-        this.trackGroup.quaternion.setFromAxisAngle(Y_AXIS, gstime(date) - state.sidereal);
+        // The paths are kept as they lie over the ground (in the Earth-fixed frame); turn them
+        // with the Earth to where it is now
+        this.trackGroup.quaternion.setFromAxisAngle(Y_AXIS, gstime(date));
 
         for (const track of this.tracks.values()) {
             const visible = this.groupDisplayed(track.groupUrl);
             track.past.visible = visible;
             track.future.visible = visible;
             if (visible) {
-                this.splitTrack(track, now);
+                this.drawTrack(track, now);
             }
         }
     }
 
-    // Work out the pass track of every selected satellite, and drop those of the satellites
-    // no longer selected
-    computeTracks(date) {
+    // Give every selected satellite a track, and drop those of the satellites no longer
+    // selected
+    matchTracks() {
         for (const [key, track] of this.tracks) {
             if (!this.selected.has(key)) {
                 this.disposeTrack(track);
@@ -549,25 +342,18 @@ export class SkySatelliteMap extends SatelliteGroupMap {
 
         for (const [key, { groupUrl, satId }] of this.selected) {
             const group = this.map.get(groupUrl);
-            if (group === undefined) {
+            if (group === undefined || this.tracks.has(key)) {
                 continue;
             }
-            let track = this.tracks.get(key);
-            if (track === undefined) {
-                track = this.createTrack(groupUrl, satId, group.color);
-                this.tracks.set(key, track);
-            }
-            const satrec = this.getSatrec(groupUrl, satId);
-            track.segments = satrec === null ? [] : passTrack(satrec, date, this.observer).segments;
+            this.tracks.set(key, this.createTrack(groupUrl, satId, group.color));
         }
     }
 
     createTrack(groupUrl, satId, color) {
-        // Room for every sample, a horizon crossing on either side of each, and the split at the
-        // current time, as separate pairs of vertices (LineSegments), so that one buffer can
-        // hold all of a track's segments
-        const samples = Math.floor(TRACK_BEFORE / TRACK_STEP) + Math.floor(TRACK_AFTER / TRACK_STEP) + 1;
-        const pairs = 2 * samples + 1;
+        // Room for every piece of the path as a separate pair of vertices (LineSegments), so
+        // that one buffer can hold all the stretches of a track. The piece that is split at
+        // the current time has a part in each line.
+        const pairs = TRACK_MAX_PIECES;
 
         const pastGeometry = new THREE.BufferGeometry();
         pastGeometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pairs * 6), 3).setUsage(THREE.DynamicDrawUsage));
@@ -600,7 +386,12 @@ export class SkySatelliteMap extends SatelliteGroupMap {
             line.frustumCulled = false;
             this.trackGroup.add(line);
         }
-        return { groupUrl, satId, segments: [], past, future };
+
+        // The satellite's path, kept as the time moves on (passTrack.js); none for a satellite
+        // whose elements SGP4 can't read
+        const satrec = this.getSatrec(groupUrl, satId);
+        const path = satrec === null ? null : new PassTrackWindow(satrec, this.observer);
+        return { groupUrl, satId, path, past, future };
     }
 
     disposeTrack(track) {
@@ -611,51 +402,77 @@ export class SkySatelliteMap extends SatelliteGroupMap {
         }
     }
 
-    // Fill the track's two lines: the pieces flown before now, and those after. The piece the
-    // satellite is on is split where it is now.
-    splitTrack(track, now) {
-        const pastPosition = track.past.geometry.attributes.position;
-        const pastDistance = track.past.geometry.attributes.lineDistance;
-        const futurePosition = track.future.geometry.attributes.position;
-        const split = this.splitPoint;
+    // Fill the track's two lines for the time now (ms): the pieces of the path flown before
+    // now, and those after. The piece the satellite is on is split where it is now.
+    drawTrack(track, now) {
+        const pastGeometry = track.past.geometry;
+        const futureGeometry = track.future.geometry;
+        const pastPosition = pastGeometry.attributes.position.array;
+        const pastDistance = pastGeometry.attributes.lineDistance.array;
+        const futurePosition = futureGeometry.attributes.position.array;
+        // vertices written to each line so far
         let nPast = 0;
         let nFuture = 0;
         // along the past line, for its dashes
         let distance = 0;
 
-        const addPast = (a, b) => {
-            pastPosition.setXYZ(nPast, a.x, a.y, a.z);
-            pastDistance.setX(nPast++, distance);
-            distance += a.distanceTo(b);
-            pastPosition.setXYZ(nPast, b.x, b.y, b.z);
-            pastDistance.setX(nPast++, distance);
-        };
-        const addFuture = (a, b) => {
-            futurePosition.setXYZ(nFuture++, a.x, a.y, a.z);
-            futurePosition.setXYZ(nFuture++, b.x, b.y, b.z);
-        };
-
-        for (const { points } of track.segments) {
-            for (let i = 0; i + 1 < points.length; i++) {
-                const a = points[i];
-                const b = points[i + 1];
-                if (b.time <= now) {
-                    addPast(a.position, b.position);
-                } else if (a.time >= now) {
-                    addFuture(a.position, b.position);
-                } else {
-                    split.lerpVectors(a.position, b.position, (now - a.time) / (b.time - a.time));
-                    addPast(a.position, split);
-                    addFuture(split, b.position);
-                }
+        const piece = this.trackPiece;
+        const count = track.path === null ? 0 : track.path.trace(now);
+        for (let i = 0; i < count; i++) {
+            if (!track.path.piece(i, piece)) {
+                continue;
             }
+            const ax = piece[0], ay = piece[1], az = piece[2], aTime = piece[3];
+            let bx = piece[4], by = piece[5], bz = piece[6];
+            const bTime = piece[7];
+            if (bTime > now) {
+                // still to come: all of the piece, or the rest of the one the satellite is on
+                let sx = ax, sy = ay, sz = az;
+                if (aTime < now) {
+                    const f = (now - aTime) / (bTime - aTime);
+                    sx += (bx - ax) * f;
+                    sy += (by - ay) * f;
+                    sz += (bz - az) * f;
+                }
+                const v = nFuture * 3;
+                futurePosition[v] = sx;
+                futurePosition[v + 1] = sy;
+                futurePosition[v + 2] = sz;
+                futurePosition[v + 3] = bx;
+                futurePosition[v + 4] = by;
+                futurePosition[v + 5] = bz;
+                nFuture += 2;
+                if (aTime >= now) {
+                    continue;
+                }
+                bx = sx;
+                by = sy;
+                bz = sz;
+            }
+            const v = nPast * 3;
+            pastPosition[v] = ax;
+            pastPosition[v + 1] = ay;
+            pastPosition[v + 2] = az;
+            pastPosition[v + 3] = bx;
+            pastPosition[v + 4] = by;
+            pastPosition[v + 5] = bz;
+            pastDistance[nPast] = distance;
+            distance += Math.sqrt((bx - ax) * (bx - ax) + (by - ay) * (by - ay) + (bz - az) * (bz - az));
+            pastDistance[nPast + 1] = distance;
+            nPast += 2;
         }
 
-        track.past.geometry.setDrawRange(0, nPast);
-        track.future.geometry.setDrawRange(0, nFuture);
-        pastPosition.needsUpdate = true;
-        pastDistance.needsUpdate = true;
-        futurePosition.needsUpdate = true;
+        // (a line with nothing in it, as most are most of the time, is not sent to the GPU
+        // again)
+        if (nPast > 0 || pastGeometry.drawRange.count > 0) {
+            pastGeometry.setDrawRange(0, nPast);
+            pastGeometry.attributes.position.needsUpdate = true;
+            pastGeometry.attributes.lineDistance.needsUpdate = true;
+        }
+        if (nFuture > 0 || futureGeometry.drawRange.count > 0) {
+            futureGeometry.setDrawRange(0, nFuture);
+            futureGeometry.attributes.position.needsUpdate = true;
+        }
     }
 
     /* Questions about one satellite */
@@ -764,6 +581,8 @@ export class SkySatelliteMap extends SatelliteGroupMap {
         this.selected.clear();
         this.followed = null;
         this.satrecs.clear();
+        document.removeEventListener('visibilitychange', this.onVisibilityChange);
+        clearTimeout(this.resumeTimer);
         this.workerPool.terminate();
     }
 }

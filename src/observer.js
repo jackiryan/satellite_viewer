@@ -6,7 +6,8 @@
  * (x, y, z) = TEME (x, z, -y), in units of 6371 km / 5, so that the satellite workers' positions
  * can be drawn as they are. The Earth turns under it, so the observer is a point on the ground
  * that is carried around the +Y axis (the Earth's pole) by the Greenwich sidereal time, exactly
- * as earth.js turns the globe. The camera sits at that point.
+ * as earth.js turns the globe. The camera sits at that point. (The conversions this rests on,
+ * which the globe uses as well, are in frames.js.)
  *
  * At the observer the ground defines a local frame:
  *   up     the zenith, along the normal to the WGS84 ellipsoid (geodetic latitude), which is
@@ -35,6 +36,8 @@
 import * as THREE from 'three';
 import gstime from './gstime.js';
 import { getIcrfToTeme } from './moonephemeris.js';
+// the arithmetic of the frames, which the globe uses too, without the terrain (frames.js)
+import { KM_TO_SCENE, geodeticToEcef, temeToScene } from './frames.js';
 import { AZIMUTH_BINS, horizonSineAt } from './terrainHorizon.js';
 import { levelPanorama } from './terrainPanorama.js';
 
@@ -60,37 +63,7 @@ function landTextures(panorama) {
     };
 }
 
-// Same km -> scene unit conversion as satelliteWorker.js (Earth's radius of 5 = 6371 km)
-export const KM_TO_SCENE = 5 / 6371;
-
-// WGS84 ellipsoid
-const WGS84_A = 6378.137;               // equatorial radius, km
-const WGS84_F = 1 / 298.257223563;      // flattening
-const WGS84_E2 = WGS84_F * (2 - WGS84_F); // first eccentricity squared
-
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
-
-// Earth-fixed position (km) of a point at geodetic latitude and longitude (degrees) and height
-// above the ellipsoid (km), in TEME's axes at a sidereal time of zero: x toward the prime meridian
-// on the equator, y toward 90 degrees east, z toward the north pole.
-export function geodeticToEcef(latitudeDeg, longitudeDeg, heightKm = 0) {
-    const lat = latitudeDeg * DEG;
-    const lon = longitudeDeg * DEG;
-    const sinLat = Math.sin(lat);
-    const cosLat = Math.cos(lat);
-    // radius of curvature in the prime vertical
-    const n = WGS84_A / Math.sqrt(1 - WGS84_E2 * sinLat * sinLat);
-    return [
-        (n + heightKm) * cosLat * Math.cos(lon),
-        (n + heightKm) * cosLat * Math.sin(lon),
-        (n * (1 - WGS84_E2) + heightKm) * sinLat
-    ];
-}
-
-// The same TEME -> scene axes as satelliteWorker.js
-export function temeToScene(v, target = new THREE.Vector3()) {
-    return target.set(v[0], v[2], -v[1]);
-}
 
 // Rotation that takes a direction in the star map's world (skyCoords.js, J2000) into the scene
 // (TEME) at this time. Both frames lay their axes out the same way, so this is the J2000 -> TEME
@@ -282,17 +255,4 @@ export class Observer {
     horizonAltitude(azimuthDeg) {
         return this.terrain === null ? 0 : Math.asin(horizonSineAt(this.horizonSines, azimuthDeg * DEG)) / DEG;
     }
-}
-
-// Compass point for an azimuth (degrees), to the nearest of 16
-const COMPASS_POINTS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];
-export function compassPoint(azimuthDeg) {
-    return COMPASS_POINTS[Math.round(((azimuthDeg % 360) + 360) % 360 / 22.5) % 16];
-}
-
-// Latitude and longitude as text, e.g. "34.20° N, 118.17° W"
-export function formatLocation(latitude, longitude, digits = 2) {
-    const lat = `${Math.abs(latitude).toFixed(digits)}° ${latitude >= 0 ? 'N' : 'S'}`;
-    const lon = `${Math.abs(longitude).toFixed(digits)}° ${longitude >= 0 ? 'E' : 'W'}`;
-    return `${lat}, ${lon}`;
 }

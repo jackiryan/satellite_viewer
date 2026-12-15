@@ -311,6 +311,14 @@ function fitCameraToObject(camera, object, offset) {
 }
 
 function animate() {
+    // Back in view after being hidden, the satellites are still where they were when the page
+    // was left, until the workers have caught up a few milliseconds later: the frame already
+    // on the screen stays until then (SatelliteGroupMap.positionsCurrent)
+    if (groupMap !== undefined && !groupMap.positionsCurrent) {
+        requestAnimationFrame(animate);
+        return;
+    }
+
     const deltaNow = clock.now();
 
     resizeToDisplay(renderer, camera);

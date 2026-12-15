@@ -239,32 +239,40 @@ void main() {
             columns += seg;
             vec3 T = exp(-extinction(columns));
 
-            // as in skyFromGround()
-            vec3 segRayleigh = (rayleighDepth + ozoneDepth) * seg.x;
-            float segMie = mieDepth * seg.y;
-            vec3 total = max(segRayleigh + segMie, 1e-7);
-            vec3 scatterShare = (segRayleigh * scatterRayleigh + segMie * scatterMie) / total;
-            vec3 midpoint = origin + dir * (0.5 * (prevDist + dist));
-            inscatter += sunTransmittance(midpoint) * (transmittance - T) * scatterShare;
+            // (deep in the night, and with the daylight hidden, the air has no light to add:
+            // see skyDome.js)
+            if (sunlitAir > 0.5) {
+                // as in skyFromGround()
+                vec3 segRayleigh = (rayleighDepth + ozoneDepth) * seg.x;
+                float segMie = mieDepth * seg.y;
+                vec3 total = max(segRayleigh + segMie, 1e-7);
+                vec3 scatterShare = (segRayleigh * scatterRayleigh + segMie * scatterMie) / total;
+                vec3 midpoint = origin + dir * (0.5 * (prevDist + dist));
+                inscatter += sunTransmittance(midpoint) * (transmittance - T) * scatterShare;
+            }
 
             transmittance = T;
             prevDensity = density;
             prevHeight = h;
             prevDist = dist;
         }
-        inscatter *= sunColor * (1.0 + multipleScattering * (1.0 - transmittance));
-        float luminance = dot(inscatter, vec3(0.2126, 0.7152, 0.0722));
-        inscatter = max(mix(vec3(luminance), inscatter, skySaturation), 0.0);
+        if (sunlitAir > 0.5) {
+            inscatter *= sunColor * (1.0 + multipleScattering * (1.0 - transmittance));
+            float luminance = dot(inscatter, vec3(0.2126, 0.7152, 0.0722));
+            inscatter = max(mix(vec3(luminance), inscatter, skySaturation), 0.0);
 
-        // The land's light that gets through, and the air's light. What the air adds is the
-        // share (1 - transmittance) of the light the same air would send with no end to it,
-        // which is the sky along the horizon. That light is past what the screen can show and
-        // is brought within it as the sky's is (skyHighlights), and the air in front of the
-        // land shows its share of that. (Brought in after taking the share instead, the air in
-        // front of a ridge 15 km off, two fifths of the horizon's light, would show nearly as
-        // white as the horizon itself.)
-        vec3 endless = inscatter / max(1.0 - transmittance, 1e-5);
-        color = color * transmittance + skyHighlights(endless * (daylight * skyExposure)) * (1.0 - transmittance);
+            // The land's light that gets through, and the air's light. What the air adds is the
+            // share (1 - transmittance) of the light the same air would send with no end to it,
+            // which is the sky along the horizon. That light is past what the screen can show
+            // and is brought within it as the sky's is (skyHighlights), and the air in front of
+            // the land shows its share of that. (Brought in after taking the share instead, the
+            // air in front of a ridge 15 km off, two fifths of the horizon's light, would show
+            // nearly as white as the horizon itself.)
+            vec3 endless = inscatter / max(1.0 - transmittance, 1e-5);
+            color = color * transmittance + skyHighlights(endless * (daylight * skyExposure)) * (1.0 - transmittance);
+        } else {
+            color *= transmittance;
+        }
     }
 
     // At night the land is a dark shape against the glow of the night sky, which far land

@@ -26,7 +26,7 @@
  */
 import * as THREE from 'three';
 import gstime from './gstime.js';
-import { formatLocation } from './observer.js';
+import { formatLocation } from './frames.js';
 import { round4 } from './viewLink.js';
 import { easeInOutCubic, prefersReducedMotion } from './motion.js';
 import { projectToClient } from './projection.js';

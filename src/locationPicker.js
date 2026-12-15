@@ -12,7 +12,7 @@
  */
 import gstime from './gstime.js';
 import { getMoonEphemeris } from './moonephemeris.js';
-import { formatLocation } from './observer.js';
+import { formatLocation } from './frames.js';
 import { initDrawer } from './drawer.js';
 // Reading and writing a place in the page's address, and remembering the place picked last
 // between visits. They are in viewLink.js because the globe page does both too (for a place
@@ -203,6 +203,11 @@ export class LocationPicker {
             openedEvent: 'locationDrawerOpened',
             // while the menu is open, the map's day and night follow the page's clock
             onOpen: () => {
+                // the map's picture is fetched the first time the menu opens, not with the page
+                const picture = this.map.querySelector('img[data-src]');
+                if (picture !== null && !picture.getAttribute('src')) {
+                    picture.src = picture.dataset.src;
+                }
                 this.showDaylight();
                 this.shadeTimer = window.setInterval(() => this.showDaylight(), SHADE_INTERVAL);
             },

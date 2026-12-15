@@ -80,14 +80,16 @@
     <link rel="stylesheet" href="/css/main.css">
     <!--images are preloaded as fetch instead of as image to comply with ImageBitmapLoader. The
         star field is the largest of these, but here it is most of the scene, so it is not held
-        back. The Blue Marble is the map in the Location menu.-->
+        back. Starlink's elements are larger still and can't be used until the scripts have
+        run, so they are fetched at low priority, behind the scripts. The Moon's texture is not
+        preloaded: phones and Safari load it as an image (moon.js), which a preload as fetch
+        doesn't serve, and it would be fetched twice. Nor is the map in the Location menu,
+        which is fetched when the menu first opens (locationPicker.js).-->
     <link rel="preload" href="./skybox/StarData_1024x1024_16bit.png" as="fetch" crossorigin="anonymous">
     <link rel="preload" href="./skybox/milkyway_2020_1024x512.avif" as="fetch" crossorigin="anonymous">
     <link rel="preload" href="./groups/index.json" as="fetch" crossorigin="anonymous">
     <link rel="preload" href="./groups/stations.json" as="fetch" crossorigin="anonymous">
-    <link rel="preload" href="./groups/starlink.json" as="fetch" crossorigin="anonymous">
-    <link rel="preload" href="./lroc_color_poles_thm.avif" as="fetch" crossorigin="anonymous">
-    <link rel="prefetch" href="./BlueMarble_2048x1024.avif" as="image">
+    <link rel="preload" href="./groups/starlink.json" as="fetch" crossorigin="anonymous" fetchpriority="low">
     <script type="module" src="./skyview.js" defer></script>
     <meta property="og:title" content="Sky View">
     <meta property="og:description" content="Look up from anywhere on Earth: satellites, stars, planets and the Moon in the sky at any time">
@@ -258,9 +260,11 @@
                              marker a degree at a time, or ten with Shift -->
                         <div id="location-map" class="location-map" tabindex="0" role="application"
                             aria-roledescription="map" aria-label="World map">
-                            <img src="./BlueMarble_2048x1024.avif" width="2048" height="1024"
+                            <!-- the picture (100 kB) is fetched when the menu first opens: the
+                                 menu sets src from data-src then (locationPicker.js) -->
+                            <img data-src="./BlueMarble_2048x1024.avif" width="2048" height="1024"
                                 alt="Map of the world. Click or tap to choose where the sky is seen from."
-                                loading="lazy" decoding="async" draggable="false">
+                                decoding="async" draggable="false">
                             <!-- night and twilight at the page's time, and where the Sun is overhead -->
                             <canvas id="location-night" class="location-night" aria-hidden="true"></canvas>
                             <span id="location-sun" class="location-sun" aria-hidden="true"></span>
@@ -427,7 +431,7 @@
                 <button id="hide-all" class="menu-button" type="button">Hide All</button>
             </nav>
             <!-- The tab under the clock, which opens and closes the settings menu -->
-            <button class="menu-toggle" type="button" aria-label="Settings" aria-controls="settings-menu">
+            <button class="menu-toggle" type="button" aria-label="Settings" aria-controls="settings-menu" aria-expanded="false">
                 <svg id="arrowicon-down" class="toggle" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 12" aria-hidden="true">
                     <g id="arrowicon-down-stroke" data-name="Layer_1">
                         <path class="icon-stroke" d="M25.31,2.5l-11.41,7.38L2.5,2.5" />

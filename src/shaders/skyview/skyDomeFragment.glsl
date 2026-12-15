@@ -38,12 +38,26 @@ void main() {
     float mu = dot(viewDir, observerUp);
     vec3 dir = normalize(viewDir + max(0.001 - mu, 0.0) * observerUp);
 
+    vec3 origin = observerUp * earthRadius;
     vec3 transmittance;
-    vec3 color = skyHighlights((skyFromGround(observerUp * earthRadius, dir, transmittance) + nightSky) * skyExposure);
+    vec3 color;
+    if (sunlitAir > 0.5) {
+        color = skyHighlights((skyFromGround(origin, dir, transmittance) + nightSky) * skyExposure);
+    } else {
+        // Deep in the night all the air the eye can see is in the Earth's shadow (skyDome.js
+        // says when), and what skyFromGround() adds up, which is most of the work of a frame,
+        // comes to nothing: the sky is the night's glow alone
+        color = skyHighlights(nightSky * skyExposure);
+    }
 
     // The Sun: a limb-darkened disk, edged over a pixel, hidden where the Moon is in front of it
     float fromSun = angleBetween(viewDir, sunDirection);
     if (fromSun < 0.05) {
+        if (sunlitAir <= 0.5) {
+            // (the Sun is then far below the horizon, behind the ground; this is the air's
+            // dimming of it as skyFromGround() gives it, so the disk is the same either way)
+            transmittance = exp(-extinction(airColumns(origin, dir)));
+        }
         float x = clamp(fromSun / sunAngularRadius, 0.0, 1.0);
         float limb = 1.0 - 0.6 * (1.0 - sqrt(1.0 - x * x));
         float disk = clamp((sunAngularRadius - fromSun) / pixelAngle + 0.5, 0.0, 1.0) * limb;
