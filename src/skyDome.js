@@ -39,7 +39,7 @@ import { prefersReducedMotion } from './motion.js';
 import { seenDirection, flattening } from './refraction.js';
 import {
     SEA, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CRESTED_WAVE_COUNT, RIPPLE_OCTAVES,
-    seaWaves, waveShare, rippleOctaves, rippleDrift, seaTime, moonPhaseLight
+    seaWaves, waveShare, rippleShare, rippleOctaves, rippleDrift, seaTime, moonPhaseLight
 } from './sea.js';
 import skyDomeVertexShader from './shaders/skyview/skyDomeVertex.glsl';
 import skyDomeFragmentShader from './shaders/skyview/skyDomeFragment.glsl';
@@ -283,7 +283,8 @@ export class SkyDome {
                 seaRippleOctaves: new THREE.Uniform(rippleDrift(this.ripples, STILL_SEA_TIME, this.ripples.slice())),
                 seaTime: new THREE.Uniform(STILL_SEA_TIME),
                 seaColor: new THREE.Uniform(new THREE.Vector3(...SEA.color)),
-                seaRipples: new THREE.Uniform(SEA.ripples),
+                // (less the ripples drawn as a pattern, where they are)
+                seaRipples: new THREE.Uniform(SEA.ripples * (mobile ? 1 : 1 - rippleShare())),
                 seaCrestColor: new THREE.Uniform(new THREE.Vector3(...SEA.crestColor)),
                 moonDirection: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
                 moonlight: new THREE.Uniform(0)

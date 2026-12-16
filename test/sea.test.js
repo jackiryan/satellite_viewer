@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     SEA, WAVE_LOOP, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CRESTED_WAVE_COUNT, CREST_SLOPE, seaWaves, seaTime, moonPhaseLight,
-    RIPPLE_OCTAVES, RIPPLE_SLOPE, RIPPLE_CELLS, RIPPLE_PERIOD, waveShare, rippleOctaves, rippleDrift
+    RIPPLE_OCTAVES, RIPPLE_SLOPE, RIPPLE_CELLS, RIPPLE_PERIOD, waveShare, rippleShare, rippleOctaves, rippleDrift
 } from '../src/sea.js';
 
 const TWO_PI = 2 * Math.PI;
@@ -241,10 +241,13 @@ test('the waves and the ripples share the roughness by their lengths', () => {
         const cells = Math.hypot(octaves[i], octaves[i + 1]);
         ripples += RIPPLE_SLOPE * (octaves[i + 3] * cells) ** 2;
     }
-    assert.ok(Math.abs(ripples - SEA.roughness * (1 - share)) < 1e-6);
+    // (and the pattern's octaves shorter than the shortest wave, their part of the ripples')
+    assert.ok(rippleShare() > 0 && rippleShare() < 1);
+    assert.equal(rippleShare({ shortestRipple: SEA.shortestWave }), 0);
+    assert.ok(Math.abs(ripples - SEA.roughness * (1 - share) - SEA.ripples * rippleShare()) < 1e-6);
 });
 
-test('the ripples run from the longest ripple to the shortest wave, downwind, their grids turned apart', () => {
+test('the ripples run from the longest ripple to the shortest, downwind, their grids turned apart', () => {
     const octaves = rippleOctaves(RIPPLE_OCTAVES);
     const lengths = [];
     const grids = [];
@@ -258,12 +261,12 @@ test('the ripples run from the longest ripple to the shortest wave, downwind, th
         grids.push(((direction % 90) + 90) % 90);
     }
     assert.ok(Math.abs(lengths[0] - SEA.longestRipple) < 1e-6);
-    assert.ok(Math.abs(lengths.at(-1) - SEA.shortestWave) < 1e-6);
+    assert.ok(Math.abs(lengths.at(-1) - SEA.shortestRipple) < 1e-6);
     for (let i = 1; i < lengths.length; i++) assert.ok(lengths[i] < lengths[i - 1]);
     grids.sort((a, b) => a - b);
     for (let i = 0; i < grids.length; i++) {
         const gap = ((grids[(i + 1) % grids.length] - grids[i]) % 90 + 90) % 90;
-        assert.ok(gap > 10, `two octaves' grids only ${gap}° apart`);
+        assert.ok(gap > 45 / grids.length, `two octaves' grids only ${gap}° apart`);
     }
 });
 
