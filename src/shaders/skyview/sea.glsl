@@ -265,25 +265,41 @@ float seaSurfaceRange(float mu, vec2 heading, float flatRange, float grazing, fl
     }
     // how far the line of sight is above the waves, at a step down to height z (m)
     float before = near;
+    float above = min(top, eye - 0.01) - seaHeight(heading, near, heights, bend);
     for (int i = 1; i <= SEA_MARCH_STEPS; i++) {
         float z = top - (top + bottom) * float(i) / float(SEA_MARCH_STEPS);
         float range = i == SEA_MARCH_STEPS ? far : seaReach(mu, (eye - z) * toScene);
-        if (z - seaHeight(heading, range, heights, bend) <= 0.0) {
-            // under the surface: close in on it between the last step and this one
+        float under = z - seaHeight(heading, range, heights, bend);
+        if (under <= 0.0) {
+            // under the surface: close in on it between the last step and this one, by where
+            // the line between the two heights above it crosses (false position, the Illinois
+            // way: an end that stays put twice has its height halved, so both ends close in).
+            // Halving the step instead leaves the range a centimeter or so out after a few
+            // steps, which moves the ripples read there by a good part of their length: they
+            // show broken along every line where the step that first goes under changes.
             float lo = before;
             float hi = range;
+            int kept = 0;
             for (int j = 0; j < SEA_REFINE_STEPS; j++) {
-                float mid = 0.5 * (lo + hi);
+                float mid = (lo * under - hi * above) / min(under - above, -1e-9);
                 float meet = mu * mid + mid * mid * (1.0 - mu * mu) / (2.0 * earthRadius * SEA_REFRACTION);
-                if (eye + meet * (SEA_METERS / earthRadius) - seaHeight(heading, mid, heights, bend) <= 0.0) {
+                float gap = eye + meet * (SEA_METERS / earthRadius) - seaHeight(heading, mid, heights, bend);
+                if (gap <= 0.0) {
                     hi = mid;
+                    under = gap;
+                    above *= kept < 0 ? 0.5 : 1.0;
+                    kept = -1;
                 } else {
                     lo = mid;
+                    above = gap;
+                    under *= kept > 0 ? 0.5 : 1.0;
+                    kept = 1;
                 }
             }
-            return 0.5 * (lo + hi);
+            return (lo * under - hi * above) / min(under - above, -1e-9);
         }
         before = range;
+        above = under;
     }
     // (only a line of sight that passes over the sea's horizon before it gets that low)
     return flatRange;
