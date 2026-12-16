@@ -5,13 +5,13 @@ import gstime from './gstime.js';
 import getSunPointingAngle from './sunangle.js';
 import earthVertexShader from './shaders/earth/earthVertex.glsl';
 import earthFragmentShader from './shaders/earth/earthFragment.glsl';
-import nightGlowVertexShader from './shaders/earth/nightGlowVertex.glsl';
+import fullscreenVertexShader from './shaders/common/fullscreenVertex.glsl';
 import nightGlowFragmentShader from './shaders/earth/nightGlowFragment.glsl';
 import atmosphereVertexShader from './shaders/atmosphere/atmosphereVertex.glsl';
 import atmosphereFragmentShader from './shaders/atmosphere/atmosphereFragment.glsl';
 import { atmosphereShape, createAirColumnTable } from './atmosphereTable.js';
 import { isMobile, mobileAndSafariCheck } from './device.js';
-import { canStreamTextures, streamTexture } from './textureStream.js';
+import { streamTexture } from './textureStream.js';
 
 // Samples along each line of sight through the air in front of the globe (scatterAlong() in
 // common/atmosphere.glsl), where it isn't the default 8. Mobile GPUs get 6, which is a quarter
@@ -260,6 +260,11 @@ export class Earth {
         // largest size the device gets (getMaxTextureWidth), and skip sizes that failed to load.
         this.isMobileOrSafari = mobileAndSafariCheck();
         this.useLowRes = false;
+        // Whether the textures that load while the globe is on screen are streamed to the GPU
+        // (loadOnScreenTexture). They are unless the page's address has ?streaming=off, which
+        // loads them in one piece, as a browser that can't stream them does: for seeing on a
+        // given device what difference streaming makes.
+        this.streamTextures = new URLSearchParams(window.location.search).get('streaming') !== 'off';
         this.earthTextureWidth = 0;
         this.earthTextureLoading = null;
         this.earthTextureFailed = new Set();
@@ -298,58 +303,53 @@ export class Earth {
     // Enhanced texture loading function with retry capability
     // This functionality was added in response to texture loads failing on first
     // load on some devices due to a non-deterministic race condition
-    // With `settings` (the texture's format, colorSpace, wrapS and anisotropy), the texture comes
-    // back set up that way, and it is streamed where that can be done (textureStream.js): it
-    // arrives already on the GPU, a little per frame. That is for the textures that load while
-    // the globe is on screen, which uploading in one go would freeze for a moment (isOnGpu()
-    // tells the two kinds apart).
-    async loadTexture(url, options = {}, retryCount = 3, retryDelay = 100, settings = null) {
-        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-        const attemptLoad = async (remainingAttempts) => {
-            try {
-                if (settings !== null && this.canStreamTextures()) {
-                    try {
-                        return await streamTexture(this.scene.renderer, url, settings);
-                    } catch (error) {
-                        if (!error.unsupported) {
-                            throw error;
-                        }
-                        // this browser turns out not to stream textures: load it as before
-                    }
-                }
-                let texture;
-                if (!mobileAndSafariCheck() && 'createImageBitmap' in window) {
-                    // ImageBitmapLoader is preferred for loading textures onto the
-                    // globe as it reduces memory usage and load times
-                    texture = await this.loadWithImageBitmap(url, options);
-                } else {
-                    // TextureLoader is a fallback method for Safari and mobile devices
-                    texture = await this.loadWithTextureLoader(url);
-                }
-                if (settings !== null) {
-                    Object.assign(texture, settings);
-                    texture.needsUpdate = true;
-                }
-                return texture;
-            } catch (error) {
-                if (remainingAttempts > 0) {
-                    console.warn(`Attempt failed for ${url}, retrying in ${retryDelay}ms. Attempts remaining: ${remainingAttempts}`);
-                    await delay(retryDelay);
-                    return attemptLoad(remainingAttempts - 1);
-                }
-                throw error;
-            }
-        };
-
-        return attemptLoad(retryCount);
+    loadTexture(url, options = {}, retryCount = 3, retryDelay = 100) {
+        return withRetries(url, retryCount, retryDelay, () => this.loadWholeTexture(url, options));
     }
 
-    // Whether textures are streamed (see loadTexture): on desktop browsers other than Safari,
-    // which are also the ones that get the 8192-wide textures. Mobile devices and Safari load
-    // theirs as they always have.
-    canStreamTextures() {
-        return !this.isMobileOrSafari && this.scene.renderer !== undefined && canStreamTextures();
+    // Load a texture that arrives while the globe is on screen, where uploading it in the
+    // middle of a frame shows as a hitch (the larger day and night textures, the clouds and the
+    // sea ice). It comes back set up as `settings` says (format, colorSpace, wrapS and
+    // anisotropy) and already on the GPU, so the first frame drawn with it doesn't wait for
+    // anything. It gets there a strip per frame (textureStream.js) wherever the browser can do
+    // that, and otherwise as loadTexture() loads it, uploaded in a frame of its own. The landing
+    // page (useLowRes) has only two such textures, of 2 MB each, which upload in a millisecond
+    // or two: they aren't worth starting the texture worker for.
+    loadOnScreenTexture(url, settings, options = {}, retryCount = 1, retryDelay = 500) {
+        const renderer = this.scene.renderer;
+        return withRetries(url, retryCount, retryDelay, async () => {
+            if (this.streamTextures && !this.useLowRes && renderer !== undefined) {
+                try {
+                    const texture = await streamTexture(renderer, url, settings);
+                    logTextureLoad(url, 'streamed');
+                    return texture;
+                } catch (error) {
+                    if (!error.unsupported) {
+                        throw error;
+                    }
+                    // this browser can't stream textures like this one (textureStream.js has said why)
+                }
+            }
+            const texture = Object.assign(await this.loadWholeTexture(url, options), settings);
+            texture.needsUpdate = true;
+            if (renderer !== undefined) {
+                await uploadInOwnFrame(renderer, texture);
+            }
+            logTextureLoad(url, 'loaded in one piece');
+            return texture;
+        });
+    }
+
+    // One attempt at loading a texture in one piece, with whichever of three's loaders suits
+    // the device. The texture is uploaded when it is first drawn with, or by initTexture().
+    loadWholeTexture(url, options = {}) {
+        if (!mobileAndSafariCheck() && 'createImageBitmap' in window) {
+            // ImageBitmapLoader is preferred for loading textures onto the
+            // globe as it reduces memory usage and load times
+            return this.loadWithImageBitmap(url, options);
+        }
+        // TextureLoader is a fallback method for Safari and mobile devices
+        return this.loadWithTextureLoader(url);
     }
 
     // Helper function for ImageBitmapLoader logic
@@ -444,14 +444,15 @@ export class Earth {
     // channel holds a value per texel rather than a color. RedFormat keeps it at one byte per
     // texel on the GPU (32 MB at 8k instead of 128 MB as RGBA).
     loadDataTexture(url) {
-        // premultiplyAlpha must be passed explicitly: setOptions replaces ImageBitmapLoader's defaults
-        return this.loadTexture(url, { premultiplyAlpha: 'none' }, 2, 1000, {
+        const settings = {
             format: THREE.RedFormat,
             colorSpace: THREE.NoColorSpace,
             // wrap across the antimeridian (the cloud shadow lookups step over it)
             wrapS: THREE.RepeatWrapping,
             anisotropy: Math.min(8, this.scene.renderer?.capabilities.getMaxAnisotropy() || 8)
-        });
+        };
+        // premultiplyAlpha must be passed explicitly: setOptions replaces ImageBitmapLoader's defaults
+        return this.loadOnScreenTexture(url, settings, { premultiplyAlpha: 'none' }, 2, 1000);
     }
 
     // Load the cloud texture in the background and switch the clouds on once it arrives. This
@@ -467,12 +468,6 @@ export class Earth {
             const cloudTexture = await this.loadDataTexture(url);
 
             await this.materialReady;
-            // Upload it now, in its own task, rather than in the middle of the next frame
-            // (unless it was streamed, and is there already)
-            if (!isOnGpu(cloudTexture)) {
-                this.scene.renderer?.initTexture(cloudTexture);
-            }
-
             const uniforms = this.earthMaterial.uniforms;
             const previous = uniforms.cloudTexture.value;
             uniforms.cloudTexture.value = cloudTexture;
@@ -519,10 +514,6 @@ export class Earth {
             const seaIceTexture = await this.loadDataTexture(url);
 
             await this.materialReady;
-            if (!isOnGpu(seaIceTexture)) {
-                this.scene.renderer?.initTexture(seaIceTexture);
-            }
-
             const uniforms = this.earthMaterial.uniforms;
             const previous = uniforms.seaIceTexture.value;
             uniforms.seaIceTexture.value = seaIceTexture;
@@ -606,26 +597,16 @@ export class Earth {
             const [dayUrl, nightUrl] = this.getTextureUrls(width);
             const settings = this.getEarthTextureSettings();
             const loaded = await Promise.allSettled([
-                this.loadTexture(dayUrl, {}, 1, 500, settings.day),
-                this.loadTexture(nightUrl, {}, 1, 500, settings.night)
+                this.loadOnScreenTexture(dayUrl, settings.day),
+                this.loadOnScreenTexture(nightUrl, settings.night)
             ]);
             const failure = loaded.find((result) => result.status === 'rejected');
             if (failure !== undefined) {
-                // one is no use without the other, and a streamed one is already on the GPU
+                // one is no use without the other, which is already on the GPU
                 loaded.forEach((result) => disposeTexture(result.value));
                 throw failure.reason;
             }
             const [day, night] = loaded.map((result) => result.value);
-
-            // Unless they were streamed, upload them a frame apart, so neither upload lands in
-            // the same task as the other or as the night glow redraw that follows
-            const renderer = this.scene.renderer;
-            for (const texture of [day, night]) {
-                if (!isOnGpu(texture)) {
-                    renderer?.initTexture(texture);
-                    await nextFrame();
-                }
-            }
 
             const uniforms = this.earthMaterial.uniforms;
             const previousDay = uniforms.dayTexture.value;
@@ -1050,7 +1031,7 @@ export class Earth {
                 sourceLod: new THREE.Uniform(0),
                 targetWidth: new THREE.Uniform(1)
             },
-            vertexShader: nightGlowVertexShader,
+            vertexShader: fullscreenVertexShader,
             fragmentShader: nightGlowFragmentShader,
             depthTest: false,
             depthWrite: false
@@ -1270,10 +1251,38 @@ function createAirglowNoise() {
 const scratchPosition = new THREE.Vector3();
 const scratchDirection = new THREE.Vector3();
 
-// Whether a texture was streamed onto the GPU as it loaded (textureStream.js), which leaves
-// nothing to upload
-function isOnGpu(texture) {
-    return texture.isRenderTargetTexture === true;
+// Run a texture load, trying again up to retryCount times, retryDelay ms apart, if it fails
+async function withRetries(url, retryCount, retryDelay, attempt) {
+    for (let remainingAttempts = retryCount; ; remainingAttempts--) {
+        try {
+            return await attempt();
+        } catch (error) {
+            if (remainingAttempts <= 0) {
+                throw error;
+            }
+            console.warn(`Attempt failed for ${url}, retrying in ${retryDelay}ms. Attempts remaining: ${remainingAttempts}`);
+            await new Promise((resolve) => setTimeout(resolve, retryDelay));
+        }
+    }
+}
+
+// Say in the console how a texture got to the GPU (see loadOnScreenTexture), once for each
+function logTextureLoad(url, how) {
+    const { pathname, search } = new URL(url, window.location.href);
+    console.log(`Texture ${pathname}${search} ${how}`);
+}
+
+// Resolves when the last of the uploads below has been made
+let lastUpload = Promise.resolve();
+
+// Upload a texture that was loaded in one piece, in a frame that no other such upload is made
+// in: the copy holds up the frame it is made in, and two of them would hold it up twice as long.
+// Resolves in the frame after, so that what the caller does with the texture next (the night
+// glow is drawn again after a new night texture) doesn't land in the upload's frame either.
+function uploadInOwnFrame(renderer, texture) {
+    const uploaded = lastUpload.then(nextFrame).then(() => renderer.initTexture(texture));
+    lastUpload = uploaded.catch(() => { });
+    return uploaded.then(nextFrame);
 }
 
 // Free a texture's GPU memory and, for one loaded with ImageBitmapLoader, its decoded image

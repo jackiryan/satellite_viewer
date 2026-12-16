@@ -16,11 +16,17 @@
  * sRGB, which is quick everywhere, and drawn from there into its place in the texture: the
  * texture is a render target's. A strip takes about a millisecond of the frame it lands in, and
  * the texture ends up with exactly the bytes that are in the image file.
+ *
+ * Not every browser hands a worker an image's pixels as they are in the file. The worker finds
+ * out whether this one does before it sends any, for color images and for greyscale ones
+ * (selfTest() in textureWorker.js). For a kind it doesn't, or if there is no worker to be had,
+ * streamTexture() rejects with an error marked `unsupported`, and the caller loads the texture
+ * in one piece instead.
  */
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import TextureWorker from './textureWorker.js?worker';
-import stripVertexShader from './shaders/earth/nightGlowVertex.glsl';
+import stripVertexShader from './shaders/common/fullscreenVertex.glsl';
 import stripFragmentShader from './shaders/earth/textureStripFragment.glsl';
 
 // Size of the strips (bytes of texture): 256 rows of an 8192-wide color texture, 1024 rows of
@@ -28,8 +34,9 @@ import stripFragmentShader from './shaders/earth/textureStripFragment.glsl';
 // 16 frames from when its pixels start to arrive.
 const STRIP_BYTES = 8 * 1024 * 1024;
 
-// The textures being loaded, by id, as { id, url, renderer, settings, resolve, reject, target,
-// strip, rows, remaining }: target is the render target whose texture is being filled, strip the
+// The textures being loaded, by id, as { id, url, renderer, settings, channels, resolve, reject,
+// target, strip, rows, remaining }: channels is how many the worker sends (4, or 1 for a
+// single-channel texture), target the render target whose texture is being filled, strip the
 // small texture each strip is uploaded into, and remaining how many strips are still to be drawn
 const loads = new Map();
 // Strips that have arrived and not been drawn yet, as { load, y, data }, in the order they came
@@ -38,39 +45,33 @@ let worker = null;
 let lastId = 0;
 // Whether a frame callback is on its way
 let scheduled = false;
-// Whether the worker has turned out not to be able to do this here
-let unsupported = false;
+// The kinds of texture (4 channels, 1 channel) that have turned out not to be streamable here:
+// the worker found that it can't give their pixels in this browser, or it didn't start at all
+const unsupported = new Set();
 // Draws a strip; made when the first one arrives
 let quad = null;
-
-// Whether textures can be loaded this way in this browser
-export function canStreamTextures() {
-    return !unsupported && typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' &&
-        typeof createImageBitmap !== 'undefined';
-}
 
 // Load the image at a URL as a texture with mipmaps, set up as `settings` says: format
 // (THREE.RGBAFormat, the default, or THREE.RedFormat for the first channel alone), colorSpace,
 // wrapS and anisotropy. Resolves with the texture once all of it is on the GPU, ready to be
 // drawn with. Rejects if the image can't be had; the error's `unsupported` is true if that is
-// because this browser can't load textures this way (canStreamTextures() is false from then on).
+// because this browser can't load textures of that kind this way, as it then is for every one
+// after it.
 export function streamTexture(renderer, url, settings = {}) {
     return new Promise((resolve, reject) => {
-        if (worker === null && !unsupported) {
+        const channels = settings.format === THREE.RedFormat ? 1 : 4;
+        if (worker === null && unsupported.size === 0) {
             startWorker();
         }
-        if (unsupported) {
-            reject(unsupportedError('textures can\'t be streamed here'));
+        if (unsupported.has(channels)) {
+            reject(unsupportedError('textures like this one can\'t be streamed here'));
             return;
         }
         const load = {
-            id: ++lastId, url, renderer, settings, resolve, reject, target: null, strip: null, rows: 0, remaining: 0
+            id: ++lastId, url, renderer, settings, channels, resolve, reject, target: null, strip: null, rows: 0, remaining: 0
         };
         loads.set(load.id, load);
-        worker.postMessage({
-            action: 'load',
-            data: { id: load.id, url, channels: settings.format === THREE.RedFormat ? 1 : 4, stripBytes: STRIP_BYTES }
-        });
+        worker.postMessage({ action: 'load', data: { id: load.id, url, channels, stripBytes: STRIP_BYTES } });
     });
 }
 
@@ -92,12 +93,14 @@ function startWorker() {
     }
 }
 
-// Textures can't be streamed in this browser: whoever asks from now on is told so, and loads
-// them some other way
-function giveUp(reason) {
-    if (!unsupported) {
-        unsupported = true;
-        console.warn(`Textures can't be streamed here (${reason}); loading them in one piece instead.`);
+// Textures of some kind (or of any, by default) can't be streamed in this browser: whoever asks
+// for one from now on is told so, and loads it some other way
+function giveUp(reason, kinds = [1, 4]) {
+    const added = kinds.filter((channels) => !unsupported.has(channels));
+    if (added.length > 0) {
+        added.forEach((channels) => unsupported.add(channels));
+        const which = added.length > 1 ? 'Textures' : added[0] === 1 ? 'Single-channel textures' : 'Color textures';
+        console.warn(`${which} can't be streamed here (${reason}); loading them in one piece instead.`);
     }
 }
 
@@ -111,32 +114,16 @@ function onMessage(message) {
         return;
     }
     switch (message.type) {
-        case 'size': {
-            const { format = THREE.RGBAFormat, colorSpace = THREE.NoColorSpace, wrapS, anisotropy } = load.settings;
+        case 'size':
+            if (Math.max(message.width, message.height) > load.renderer.capabilities.maxTextureSize) {
+                // (loaded in one piece, three makes a smaller copy of it that does fit)
+                fail(load, unsupportedError(`${load.url} is larger than a texture can be here`));
+                break;
+            }
             load.rows = message.rows;
             load.remaining = message.strips;
-            load.target = new THREE.WebGLRenderTarget(message.width, message.height, {
-                format,
-                colorSpace,
-                wrapS,
-                anisotropy,
-                depthBuffer: false,
-                magFilter: THREE.LinearFilter,
-                minFilter: THREE.LinearMipmapLinearFilter,
-                // not until the last strip is in (drawStrip)
-                generateMipmaps: false
-            });
-            // Have every mipmap level allocated from the start. Left for generateMipmap to
-            // add later, the levels cost the whole texture's memory again in Chrome on a Mac:
-            // 299 MB for an 8192 x 4096 color texture instead of 171 MB.
-            const levels = Math.floor(Math.log2(Math.max(message.width, message.height))) + 1;
-            for (let level = 0; level < levels; level++) {
-                load.target.texture.mipmaps.push({});
-            }
-            // three frees a render target's texture along with the target, and only then
-            load.target.texture.dispose = () => load.target.dispose();
+            load.target = createTarget(message.width, message.height, load.settings);
             break;
-        }
         case 'strip':
             arrived.push({ load, y: message.y, data: message.data });
             if (!scheduled) {
@@ -146,7 +133,7 @@ function onMessage(message) {
             break;
         case 'failed':
             if (message.unsupported) {
-                giveUp(message.reason);
+                giveUp(message.reason, [load.channels]);
             }
             fail(load, Object.assign(new Error(`Failed to load texture from ${load.url}: ${message.reason}`),
                 { unsupported: message.unsupported }));
@@ -156,8 +143,43 @@ function onMessage(message) {
     }
 }
 
+// The render target whose texture a load's strips are drawn into, made so that the texture can
+// be used and disposed of like any other with mipmaps. Both of the numbered steps lean on how
+// three works inside rather than on anything it promises: they were checked against three
+// 0.167.1 (setupRenderTarget() and the render target's 'dispose' listener in WebGLTextures.js),
+// and want checking again when three is updated.
+function createTarget(width, height, settings) {
+    const { format = THREE.RGBAFormat, colorSpace = THREE.NoColorSpace, wrapS, anisotropy } = settings;
+    const target = new THREE.WebGLRenderTarget(width, height, {
+        format,
+        colorSpace,
+        wrapS,
+        anisotropy,
+        depthBuffer: false,
+        magFilter: THREE.LinearFilter,
+        minFilter: THREE.LinearMipmapLinearFilter,
+        // not until the last strip is in (drawStrip)
+        generateMipmaps: false
+    });
+    // 1. Have every mipmap level allocated from the start, as three does for a render target
+    // whose texture has entries in `mipmaps`. Left for generateMipmap to add later, the levels
+    // cost the whole texture's memory again in Chrome on a Mac: 299 MB for an 8192 x 4096 color
+    // texture instead of 171 MB.
+    const levels = Math.floor(Math.log2(Math.max(width, height))) + 1;
+    for (let level = 0; level < levels; level++) {
+        target.texture.mipmaps.push({});
+    }
+    // 2. three frees a render target's texture when the target is disposed of, and not when the
+    // texture is
+    target.texture.dispose = () => target.dispose();
+    return target;
+}
+
 function fail(load, error) {
     loads.delete(load.id);
+    // Tell the worker, which may be waiting to hear that this load's strips have been drawn,
+    // with every image after it waiting behind
+    worker?.postMessage({ action: 'cancel', data: { id: load.id } });
     load.strip?.dispose();
     load.target?.dispose();
     load.reject(error);
