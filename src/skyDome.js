@@ -69,8 +69,13 @@ const PARAMETERS = {
     // band) absorption of the grazing sunlight that still lights the air high up after sunset
     // is what keeps the twilight sky overhead blue rather than teal
     ozoneDepth: [0.08, 0.07, 0.003],
-    // less haze than the globe's: a clear day, so the sky away from the sun stays blue
-    mieDepth: 0.02,
+    // The haze: clean air over the sea, the sea salt and spray of the marine layer, which lies
+    // in the lowest kilometer or so (its scale height, km, against the globe's 1.2) under clean
+    // air above: so the sky overhead stays blue, while the sea fades a little into the sky over
+    // the last few kilometers to its horizon. Its vertical optical depth at 550 nm is the
+    // globe's, about the least seen over the open ocean.
+    mieDepth: 0.04,
+    mieScaleHeight: 0.8,
     // Across the spectrum (spectrum.js): how the haze's depth falls off with the wavelength
     // (Angstrom's exponent: under 1 for sea salt, about 1.3 for haze over land), and the ozone
     // against 300 Dobson units, a usual column of it
@@ -179,8 +184,8 @@ export function limitingMagnitude(sunAltitude) {
 
 function createUniforms(parameters) {
     const p = parameters;
-    const shape = atmosphereShape(EARTH_RADIUS, p.atmosphereHeightScale);
-    const table = createAirColumnTable(EARTH_RADIUS, p.atmosphereHeightScale);
+    const shape = atmosphereShape(EARTH_RADIUS, p.atmosphereHeightScale, p.mieScaleHeight);
+    const table = createAirColumnTable(EARTH_RADIUS, p.atmosphereHeightScale, p.mieScaleHeight);
     return {
         sunDirection: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
         sunColor: new THREE.Uniform(new THREE.Color(p.sunColor)),
