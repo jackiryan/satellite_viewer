@@ -17,7 +17,11 @@
  * horizon of a satellite hundreds of km away by far less than a pixel, so the difference is
  * ignored. The sea floor is in the tiles too (as negative heights); since what is seen there is
  * the water, everything below sea level is brought up to 0. (That also flattens the little land
- * that lies below sea level, like the shores of the Dead Sea.)
+ * that lies below sea level, like the shores of the Dead Sea.) Which pixels were at or below sea
+ * level to begin with can be kept as well (`low`): that is where the sea is looked for
+ * (terrainSea.js), to be drawn as water. "At sea level" takes in a little above 0 (SEA_LEVEL),
+ * because the sea is not quite flat in the tiles: next to land, where the heights were
+ * resampled, level water ripples a few centimeters either side of 0.
  *
  * The tiles are PNGs. They are decoded here, with the browser's own zlib (DecompressionStream),
  * rather than by drawing them to a canvas and reading the pixels back: browsers that guard
@@ -28,6 +32,9 @@
  */
 
 export const TILE_SIZE = 256;
+
+// A pixel no higher than this (m) is at sea level (see above). Real land this low is tidal flat.
+export const SEA_LEVEL = 0.25;
 
 // Web Mercator stops at this latitude (degrees), where the world map becomes a square
 export const MAX_TILE_LATITUDE = 85.0511287798066;
@@ -74,10 +81,16 @@ export function terrariumHeight(red, green, blue) {
 }
 
 // The heights (m) of a tile's pixels, row by row from the north-west corner, with everything
-// below sea level brought up to 0. pixels holds `channels` bytes to a pixel, red first.
-export function terrariumHeights(pixels, channels, target = new Float32Array(pixels.length / channels)) {
+// below sea level brought up to 0. pixels holds `channels` bytes to a pixel, red first. If
+// `low` is given (a Uint8Array, a byte to a pixel), it is set to 1 for each pixel that is at or
+// below sea level in the tile, and to 0 for the rest.
+export function terrariumHeights(pixels, channels, target = new Float32Array(pixels.length / channels), low = null) {
     for (let i = 0, p = 0; i < target.length; i++, p += channels) {
-        target[i] = Math.max(0, terrariumHeight(pixels[p], pixels[p + 1], pixels[p + 2]));
+        const height = terrariumHeight(pixels[p], pixels[p + 1], pixels[p + 2]);
+        target[i] = Math.max(0, height);
+        if (low !== null) {
+            low[i] = height <= SEA_LEVEL ? 1 : 0;
+        }
     }
     return target;
 }
@@ -178,11 +191,12 @@ export async function decodePng(buffer) {
 }
 
 // The heights (m) of a terrain tile from the bytes of its PNG, as a Float32Array of TILE_SIZE
-// rows of TILE_SIZE heights from the north-west corner
-export async function decodeTerrainTile(buffer) {
+// rows of TILE_SIZE heights from the north-west corner. `low`, if given, is filled in as by
+// terrariumHeights: a Uint8Array of TILE_SIZE x TILE_SIZE bytes.
+export async function decodeTerrainTile(buffer, low = null) {
     const { width, height, channels, pixels } = await decodePng(buffer);
     if (width !== TILE_SIZE || height !== TILE_SIZE) {
         throw new Error(`terrain tile is ${width} x ${height} pixels, not ${TILE_SIZE} x ${TILE_SIZE}`);
     }
-    return terrariumHeights(pixels, channels);
+    return terrariumHeights(pixels, channels, undefined, low);
 }

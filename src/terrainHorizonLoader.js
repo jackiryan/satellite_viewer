@@ -23,7 +23,7 @@ const SETTLE_DELAY = 200;
 // After a failure, try again after these delays (ms), then leave it until the place changes
 const RETRY_DELAYS = [15000, 60000];
 // This many horizons are remembered. Each comes with the picture of the land below it
-// (terrainPanorama.js), 2.8 MB in all, so this is 17 MB at most; a place that has dropped out
+// (terrainPanorama.js), 3.2 MB in all, so this is 19 MB at most; a place that has dropped out
 // is worked out again, from tiles that the browser's cache usually still has.
 const MAX_CACHED = 6;
 

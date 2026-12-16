@@ -44,22 +44,29 @@ import { levelPanorama } from './terrainPanorama.js';
 const DEG = Math.PI / 180;
 
 // The picture of the land below the horizon (terrainPanorama.js) as textures for the ground's
-// shader (skyDome.js): { top, surface, shadow }, top being the altitude of the picture's first
-// row. The textures use the picture's arrays as they are. Both are bytes, so the GPU filters
-// them; the columns go right round the compass, so they wrap.
+// shader (skyDome.js): { top, surface, shadow, water, sea }, top being the altitude of the
+// picture's first row, and sea whether there is any sea in it for the shader to draw. The
+// textures use the picture's arrays as they are. All are bytes, so the GPU filters them; the
+// columns go right round the compass, so they wrap.
 function landTextures(panorama) {
-    const bytes = (data, width, height) => {
-        const texture = new THREE.DataTexture(data, width, height, THREE.RGBAFormat, THREE.UnsignedByteType);
+    const bytes = (data, width, height, format = THREE.RGBAFormat) => {
+        const texture = new THREE.DataTexture(data, width, height, format, THREE.UnsignedByteType);
         texture.wrapS = THREE.RepeatWrapping;
         texture.magFilter = THREE.LinearFilter;
         texture.minFilter = THREE.LinearFilter;
+        if (format === THREE.RedFormat) {
+            // a row of single bytes needn't be a multiple of four long
+            texture.unpackAlignment = 1;
+        }
         texture.needsUpdate = true;
         return texture;
     };
     return {
         top: panorama.top,
         surface: bytes(panorama.surface, panorama.columns, panorama.rows),
-        shadow: bytes(panorama.shadow, panorama.shadowColumns, 2 * panorama.shadowRows)
+        shadow: bytes(panorama.shadow, panorama.shadowColumns, 2 * panorama.shadowRows),
+        water: bytes(panorama.water, panorama.columns, panorama.rows, THREE.RedFormat),
+        sea: panorama.sea
     };
 }
 
@@ -192,6 +199,7 @@ export class Observer {
             // the last place's picture is done with (its arrays stay with whoever made them)
             this.land.surface.dispose();
             this.land.shadow.dispose();
+            this.land.water.dispose();
             this.land = this.levelLand;
         }
     }

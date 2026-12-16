@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { deflateSync } from 'node:zlib';
 import {
     TILE_SIZE, MAX_TILE_LATITUDE, tileUrl, tileX, tileY, tileYFromSine, tileGroundSize,
-    terrariumHeight, terrariumHeights, decodePng, decodeTerrainTile
+    terrariumHeight, terrariumHeights, decodePng, decodeTerrainTile, SEA_LEVEL
 } from '../src/terrainTile.js';
 
 /* A PNG to decode: rows is one array of bytes per row, filters the filter type of each row
@@ -98,6 +98,18 @@ test('Terrarium colors are heights, and the sea floor comes up to sea level', ()
     assert.deepEqual([...terrariumHeights(rgba, 4)], [1234, 0]);
 });
 
+test('which pixels are at or below sea level is kept, if asked for, and the heights are the same', () => {
+    // the sea floor, the sea as SRTM has it, water that ripples a little above 0 beside the
+    // land, the lowest of land, a hill, and land below sea level
+    const heights = [-3000, 0, SEA_LEVEL, SEA_LEVEL + 0.25, 120, -86];
+    const pixels = new Uint8Array(heights.flatMap((height) => terrariumColor(height)));
+    const low = new Uint8Array(heights.length).fill(7);
+    const withLow = terrariumHeights(pixels, 3, undefined, low);
+    assert.deepEqual([...low], [1, 1, 1, 0, 0, 1]);
+    assert.deepEqual([...withLow], [...terrariumHeights(pixels, 3)]);
+    assert.deepEqual([...withLow], [0, 0, SEA_LEVEL, SEA_LEVEL + 0.25, 120, 0]);
+});
+
 test('decodes RGB and RGBA PNGs with every row filter', async () => {
     const rows = [
         [10, 20, 30, 40, 50, 60, 250, 5, 100],
@@ -150,6 +162,16 @@ test('a terrain tile decodes to its heights, and must be 256 pixels square', asy
     assert.equal(decoded[1], 10);
     assert.equal(decoded[TILE_SIZE * 3 + 7], 70.75);
     assert.equal(decoded[TILE_SIZE * TILE_SIZE - 1], 255 * 10 + 255 / 4);
+
+    // and, asked, says which of its pixels are at or below sea level: the first, and the
+    // first of the second row (a quarter of a meter)
+    const low = new Uint8Array(TILE_SIZE * TILE_SIZE);
+    const again = await decodeTerrainTile(makePng({ width: TILE_SIZE, height: TILE_SIZE, rows }), low);
+    assert.deepEqual([...again], [...decoded]);
+    assert.equal(low[0], 1);
+    assert.equal(low[1], 0);
+    assert.equal(low[TILE_SIZE], 1);
+    assert.equal(low.reduce((sum, value) => sum + value, 0), 2);
 
     await assert.rejects(decodeTerrainTile(makePng({ width: 1, height: 1, rows: [[128, 0, 0]] })), /256 x 256/);
 });

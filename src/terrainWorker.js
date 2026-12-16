@@ -18,20 +18,22 @@
  * The heights of the tiles fetched for a horizon are kept until it has been worked out (the
  * last MAX_CACHED_TILES of them), so that trying again after one tile failed, or asking for
  * another place before they have all come, doesn't fetch the others twice. Once a horizon has
- * been handed over they are dropped: they are 256 KB each, 9 MB for a place, where the page
+ * been handed over they are dropped: they are 320 KB each, 12 MB for a place, where the page
  * keeps the finished horizons of the places it has been to (terrainHorizonLoader.js), and the
  * browser's cache the tiles themselves, for a place nearby.
  */
 import { loadTerrainGrids, horizonFromGrids } from './terrainHorizon.js';
 import { terrainPanorama } from './terrainPanorama.js';
-import { tileUrl, decodeTerrainTile } from './terrainTile.js';
+import { markSea } from './terrainSea.js';
+import { TILE_SIZE, tileUrl, decodeTerrainTile } from './terrainTile.js';
 
 // About two places' worth of tiles
 const MAX_CACHED_TILES = 80;
 // Give up on a horizon whose tiles haven't all come after this long (ms)
 const TIMEOUT = 30000;
 
-// Heights of the tiles fetched so far, by 'zoom/x/y', the least recently used first
+// The tiles fetched so far, by 'zoom/x/y', the least recently used first: each as { heights,
+// low }, its heights and which of its pixels are at or below sea level (terrainTile.js)
 const tiles = new Map();
 // The request being worked on, as { id, controller }, or null
 let current = null;
@@ -65,12 +67,13 @@ async function loadTile(zoom, x, y, signal, priority) {
     if (!response.ok) {
         throw new Error(`HTTP ${response.status} for terrain tile ${key}`);
     }
-    const heights = await decodeTerrainTile(await response.arrayBuffer());
-    tiles.set(key, heights);
+    const low = new Uint8Array(TILE_SIZE * TILE_SIZE);
+    const tile = { heights: await decodeTerrainTile(await response.arrayBuffer(), low), low };
+    tiles.set(key, tile);
     while (tiles.size > MAX_CACHED_TILES) {
         tiles.delete(tiles.keys().next().value);
     }
-    return heights;
+    return tile;
 }
 
 async function workOutHorizon({ id, latitude, longitude, background }) {
@@ -92,10 +95,13 @@ async function workOutHorizon({ id, latitude, longitude, background }) {
             return;
         }
         const terrain = { ...horizonFromGrids(latitude, longitude, rings, grids), tiles: count };
+        // where the sea is, for the picture to show as water (the horizon is the same with or
+        // without it: the sea is in the heights as land of height 0 either way)
+        markSea(grids);
         terrain.panorama = terrainPanorama(latitude, longitude, rings, grids, terrain);
         // the arrays are handed over, not copied
-        self.postMessage({ type: 'horizon', id, terrain },
-            [terrain.sines.buffer, terrain.distances.buffer, terrain.panorama.surface.buffer, terrain.panorama.shadow.buffer]);
+        self.postMessage({ type: 'horizon', id, terrain }, [terrain.sines.buffer, terrain.distances.buffer,
+            terrain.panorama.surface.buffer, terrain.panorama.shadow.buffer, terrain.panorama.water.buffer]);
         // the tiles have done their work
         tiles.clear();
     } catch (error) {
