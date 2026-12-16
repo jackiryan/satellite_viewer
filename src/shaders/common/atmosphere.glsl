@@ -148,10 +148,32 @@ float rayleighPhase(float cosTheta) {
     return 3.0 / (16.0 * PI) * (1.0 + cosTheta * cosTheta);
 }
 
-float miePhase(float cosTheta) {
-    float g = mieAnisotropy;
+// Henyey and Greenstein's, for an asymmetry g (the mean cosine of the angle scattered through)
+float henyeyGreenstein(float cosTheta, float g) {
     float g2 = g * g;
     return (1.0 - g2) / (4.0 * PI * pow(1.0 + g2 - 2.0 * g * cosTheta, 1.5));
+}
+
+#ifdef MIE_FORWARD_PEAK
+// The narrow lobe's asymmetry: half its light within about 4 degrees of straight on
+const float MIE_PEAK_ANISOTROPY = 0.95;
+#endif
+
+// The haze's. A single Henyey-Greenstein lobe with the haze's asymmetry spreads its forward
+// glow almost evenly over the 20 degrees around the Sun. Where it is set (the sky view, which
+// sees that glow from below, around a low Sun), MIE_FORWARD_PEAK of the light goes into a
+// narrow lobe instead: haze particles larger than the light's wavelength (sea salt, dust)
+// diffract a good part of it through a few degrees, which is the bright aureole tight around
+// the Sun. The rest goes into a broad lobe, so that the mean asymmetry is still mieAnisotropy,
+// and the light scattered to the side and back, which colors the sky away from the Sun, is as
+// it was.
+float miePhase(float cosTheta) {
+#ifdef MIE_FORWARD_PEAK
+    float broad = (mieAnisotropy - MIE_FORWARD_PEAK * MIE_PEAK_ANISOTROPY) / (1.0 - MIE_FORWARD_PEAK);
+    return mix(henyeyGreenstein(cosTheta, broad), henyeyGreenstein(cosTheta, MIE_PEAK_ANISOTROPY), MIE_FORWARD_PEAK);
+#else
+    return henyeyGreenstein(cosTheta, mieAnisotropy);
+#endif
 }
 
 // Where the ray origin + t * dir enters the atmosphere (t = 0 if the origin is already inside).

@@ -9,27 +9,16 @@
 
 uniform float starVisibility; // how much of the starlight behind the sky shows through
 uniform vec3 nightSky;        // the faint glow of a dark night sky (airglow, zodiacal light, starlight)
-uniform float skyExposure;    // the eye's adaptation, on top of the renderer's exposure (skyDome.js)
 uniform float sunAngularRadius; // radians
 uniform float sunFlattening;  // how much the air squashes the low Sun up and down (refraction.js)
-uniform vec4 moonSphere;      // the Moon's center and radius in the scene, which can cover the Sun
 
 varying vec3 vDirection;
 
 // The Sun's disk is far brighter than anything the screen can show: this only has to be enough
 // to stay white at the day sky's exposure, and to keep its color when the air reddens it
 const float SUN_RADIANCE = 60.0;
-// A little glare around the disk, falling off over about a degree, so it reads as brilliant
-// rather than as a flat white dot; the air's own forward scattering adds the wider glow
-const float GLARE_STRENGTH = 0.01;
-const float GLARE_WIDTH = 0.006; // radians
 // The brightest a disk shown in its color goes, to stand out from a bright sky around it
 const vec3 SUN_WHITE = vec3(1.0, 0.9, 0.6);
-
-// Angle (radians) between two unit vectors, accurate for small angles
-float angleBetween(vec3 a, vec3 b) {
-    return atan(length(cross(a, b)), dot(a, b));
-}
 
 void main() {
     vec3 viewDir = normalize(vDirection);
@@ -41,20 +30,24 @@ void main() {
     float mu = dot(viewDir, observerUp);
     vec3 dir = normalize(viewDir + max(0.001 - mu, 0.0) * observerUp);
 
+    // The Sun's glare (skyFromGround.glsl), which the ground carries on below the horizon,
+    // brought within what the screen can show with the sky's light, which it adds to
+    float fromSun = angleBetween(viewDir, sunDirection);
+    vec3 glare = sunGlare(fromSun);
+
     vec3 origin = observerUp * earthRadius;
     vec3 transmittance;
     vec3 color;
     if (sunlitAir > 0.5) {
-        color = skyHighlights((skyFromGround(origin, dir, transmittance) + nightSky) * skyExposure);
+        color = skyHighlights((skyFromGround(origin, dir, transmittance) + nightSky + glare) * skyExposure);
     } else {
         // Deep in the night all the air the eye can see is in the Earth's shadow (skyDome.js
         // says when), and what skyFromGround() adds up, which is most of the work of a frame,
         // comes to nothing: the sky is the night's glow alone
-        color = skyHighlights(nightSky * skyExposure);
+        color = skyHighlights((nightSky + glare) * skyExposure);
     }
 
     // The Sun: a limb-darkened disk, edged over a pixel, hidden where the Moon is in front of it
-    float fromSun = angleBetween(viewDir, sunDirection);
     if (fromSun < 0.05) {
         if (sunlitAir <= 0.5) {
             // (the Sun is then far below the horizon, behind the ground; this is the air's
@@ -69,25 +62,17 @@ void main() {
         float x = clamp(fromMiddle / sunAngularRadius, 0.0, 1.0);
         float limb = 1.0 - 0.6 * (1.0 - sqrt(1.0 - x * x));
         float disk = clamp((sunAngularRadius - fromMiddle) / pixelAngle + 0.5, 0.0, 1.0);
-        // and the glare dims with the share of the disk the Moon leaves showing (roughly)
-        float showing = 1.0;
         if (moonSphere.w > 0.0) {
             vec3 toMoon = normalize(moonSphere.xyz - cameraPosition);
             float moonRadius = asin(min(moonSphere.w / length(moonSphere.xyz - cameraPosition), 1.0));
             disk *= clamp((angleBetween(viewDir, toMoon) - moonRadius) / pixelAngle + 0.5, 0.0, 1.0);
-            showing = clamp((angleBetween(sunDirection, toMoon) - moonRadius + sunAngularRadius)
-                            / (2.0 * sunAngularRadius), 0.0, 1.0);
         }
-        float glare = showing * GLARE_STRENGTH * pow(GLARE_WIDTH / (fromSun + GLARE_WIDTH), 2.0)
-                    * (1.0 - smoothstep(0.03, 0.05, fromSun));
         // added after the sky's highlights are brought in, so the disk keeps the color the air
         // gives it as it sets, rather than turning white with the sky around it. Near white,
-        // with the Sun high, the disk and the glare are simply added, cut off white where they
-        // pass full, as a bright white blot with the glare around it; deep in color, with the
-        // Sun low, they keep it (addHighlight)
+        // with the Sun high, it is simply added, cut off white where it passes full, as a
+        // bright white blot; deep in color, with the Sun low, it keeps it (addHighlight)
         vec3 sunLight = SUN_RADIANCE * transmittance * sunColor * skyExposure;
         float whiteness = lightWhiteness(sunLight);
-        color = mix(addHighlight(color, sunLight * glare), color + sunLight * glare, whiteness);
         vec3 sun = mix(addHighlight(color, sunLight * limb), color + sunLight * limb, whiteness);
         // and the disk is brighter than the sky around it, even where the sky is near full and
         // the disk deep orange: toward a warm white (as a light too bright for the eye goes

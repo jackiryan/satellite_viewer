@@ -65,6 +65,9 @@ const PARAMETERS = {
     mieDepth: 0.02,
     mieAlbedo: 0.9,
     mieAnisotropy: 0.76,
+    // and the share of the haze's light that goes into a narrow lobe straight ahead, the bright
+    // aureole tight around the Sun (miePhase in shaders/common/atmosphere.glsl)
+    mieForwardPeak: 0.25,
     // From the ground the multiple scattering adds a smaller share than along the limb
     multipleScattering: 0.5,
     skylight: 1.0,
@@ -186,7 +189,12 @@ function createUniforms(parameters) {
         sunlitAir: new THREE.Uniform(1),
         observerUp: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
         skyExposure: new THREE.Uniform(1),
-        nightSky: new THREE.Uniform(new THREE.Vector3(...p.nightSky))
+        nightSky: new THREE.Uniform(new THREE.Vector3(...p.nightSky)),
+        // the observer's own horizon toward the Sun (the sine of its altitude), for the shadow
+        // on the land around them and for the Sun's glare (updateLand below)
+        sunSkyline: new THREE.Uniform(0),
+        // center and radius (scene units) of the Moon, which can cover the Sun
+        moonSphere: new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0))
     };
 }
 
@@ -213,9 +221,7 @@ export class SkyDome {
                 ...this.uniforms,
                 starVisibility: new THREE.Uniform(0),
                 sunAngularRadius: new THREE.Uniform(this.parameters.sunAngularRadius),
-                sunFlattening: new THREE.Uniform(1),
-                // center and radius (scene units) of the Moon, which can cover the Sun
-                moonSphere: new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0))
+                sunFlattening: new THREE.Uniform(1)
             },
             vertexShader: skyDomeVertexShader,
             fragmentShader: skyDomeFragmentShader,
@@ -266,9 +272,6 @@ export class SkyDome {
                 // which of the land's horizons, kept for eight directions of the compass,
                 // stand between it and the Sun (updateLand below)
                 sunSectors: new THREE.Uniform([new THREE.Vector4(), new THREE.Vector4()]),
-                // and the observer's own horizon toward the Sun (the sine of its altitude),
-                // for the shadow on the land around them
-                sunSkyline: new THREE.Uniform(0),
                 // the eye's height above sea level, in scene units
                 eyeHeight: new THREE.Uniform(EYE_HEIGHT * METERS_TO_SCENE),
                 // The sea (sea.glsl): where it is in the land's picture, and whether there is
@@ -301,15 +304,17 @@ export class SkyDome {
 
         // the longest waves raise the sea into shapes, and the ripples are a pattern, except on
         // phones and Safari (sea.glsl)
+        const air = { MIE_FORWARD_PEAK: this.parameters.mieForwardPeak };
+        this.skyMaterial.defines = { ...air };
         this.groundMaterial.defines = {
-            SEA_WAVES: waveCount, SEA_CRESTED_WAVES: CRESTED_WAVE_COUNT, SEA_SHAPED: '', SEA_SHAPED_WAVES: SHAPED_WAVE_COUNT,
-            SEA_RIPPLE_OCTAVES: RIPPLE_OCTAVES
+            ...air, SEA_WAVES: waveCount, SEA_CRESTED_WAVES: CRESTED_WAVE_COUNT, SEA_SHAPED: '',
+            SEA_SHAPED_WAVES: SHAPED_WAVE_COUNT, SEA_RIPPLE_OCTAVES: RIPPLE_OCTAVES
         };
         if (mobile) {
             // fewer samples along each view ray on phones (as earth.js does for the globe)
-            this.skyMaterial.defines = { SKY_SAMPLES: 10 };
+            this.skyMaterial.defines = { ...air, SKY_SAMPLES: 10 };
             this.groundMaterial.defines = {
-                SEA_WAVES: waveCount, SEA_CRESTED_WAVES: CRESTED_WAVE_COUNT, GROUND_SAMPLES: 1, SEA_SKY_SAMPLES: 3
+                ...air, SEA_WAVES: waveCount, SEA_CRESTED_WAVES: CRESTED_WAVE_COUNT, GROUND_SAMPLES: 1, SEA_SKY_SAMPLES: 3
             };
         }
     }
@@ -329,7 +334,7 @@ export class SkyDome {
 
     // The Moon's center and radius in the scene, so its disk can hide the Sun's
     setMoon(position, radius) {
-        this.skyMaterial.uniforms.moonSphere.value.set(position.x, position.y, position.z, radius);
+        this.uniforms.moonSphere.value.set(position.x, position.y, position.z, radius);
     }
 
     // Call every frame, after the camera has moved. sunDirection is a unit vector in the scene.

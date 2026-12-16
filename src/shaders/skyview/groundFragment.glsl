@@ -59,12 +59,9 @@ uniform sampler2D terrainShadow;  // and its own horizons, in two halves one abo
 uniform vec3 surfaceRows;     // the picture's rows: the altitude of its top (radians), 1 / ROW_SPREAD, and the scale (terrainPanorama.js: panoramaRow)
 uniform vec2 surfaceDistance; // its distances: the nearest (scene units), and the logarithm of farthest / nearest
 uniform vec4 sunSectors[2];   // how much each of the land's eight horizons counts toward the Sun's direction
-uniform float sunSkyline;     // the sine of the altitude of the observer's horizon in the Sun's direction
 uniform float eyeHeight;      // of the observer's eye above sea level (scene units)
 uniform vec3 groundAlbedo;    // color of the ground
 uniform vec3 nightSky;        // as in skyDomeFragment.glsl
-uniform float daylight;       // 0 draws the ground as at night, for "Hide Daylight"
-uniform float skyExposure;    // as in skyDomeFragment.glsl
 
 #include ./sea.glsl;
 
@@ -77,8 +74,6 @@ const float SHADOW_EDGE = 0.026;
 // The land has the observer's own horizon out to the first of these distances from them
 // (scene units: 150 m), and its own from the second (1.5 km)
 const vec2 OBSERVERS_SHADOW = vec2(0.000118, 0.00118);
-// The Sun's angular radius (radians), over which it goes behind the observer's skyline
-const float SUN_RADIUS = 0.00465;
 // Land nearer than this (scene units: 30 m) has no air to speak of in front of it
 const float CLEAR_AIR = 0.0000235;
 // The land's own light is held below the sky's highlights: on screen it is as it comes up to
@@ -338,6 +333,11 @@ void main() {
     // At night the land is a dark shape against the glow of the night sky, which far land
     // fades toward (the sea has mirrored that glow already, and only fades)
     color += nightSky * (mix(0.25 * (1.0 - sea), 0.7, 1.0 - transmittance.g) * skyExposure);
+
+    // and over it all the Sun's glare in the eye, which spills down over the land and the sea
+    // under a low Sun as it does over the sky (skyFromGround.glsl)
+    vec3 glare = sunGlare(angleBetween(dir, sunDirection)) * skyExposure;
+    color = mix(addHighlight(color, glare), color + glare, lightWhiteness(glare));
 
     gl_FragColor = vec4(color, coverage);
     #include <tonemapping_fragment>
