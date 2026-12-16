@@ -14,9 +14,10 @@
  *               blue-green: what colors the sea where the mirror is weak.
  *   glitter     the Sun's own reflection, spread by the waves into a path of light toward it,
  *               long and narrow when the Sun is low; and the Moon's at night, far fainter.
- *               It is made of glints, one at every ripple turned just so: far off, a pixel
- *               takes in thousands and the path is smooth; near, and at its edges, a few, and
- *               it sparkles (seaSparkle).
+ *               The Sun's is made of glints, one at every ripple turned just so: far off, a
+ *               pixel takes in thousands and the path is smooth; near, and at its edges, a
+ *               few, and it sparkles (seaSparkle). The Moon's, seen by the eye in the dark,
+ *               is a glow.
  *
  * The waves (src/sea.js) are a sum of trains of crests, of which only the slopes are used, to
  * tilt the surface. Each has narrow crests and wide troughs, as water does, and is shifted a
@@ -65,7 +66,7 @@ uniform vec3 seaColor;            // the share of the daylight on the sea that c
 uniform float seaRipples;         // the mean square slope of the ripples too small to draw
 uniform vec3 seaCrestColor;       // the light of the low Sun through the tops of the waves, against the sunlight (SEA_SHAPED)
 uniform vec3 moonDirection;       // unit vector toward the Moon
-uniform float moonlight;          // the Moon's light on the sea against the Sun's, 0 while it is down (skyDome.js)
+uniform float moonlight;          // the Moon's light on the sea and the land against the Sun's, 0 while it is down (skyDome.js)
 
 // The shore is drawn where half of what is seen is sea
 const float SHORE = 0.5;
@@ -722,13 +723,16 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
         glitter = mean * seaSparkle(dir, glints, pixelAngle, 0, peak);
         dazzle = mean * peak;
     }
+    // The Moon's glitter is its mean: by its light the eye sees with its rods, which take in
+    // far more of the view at once, and far longer, than the cones do by day, so its path on
+    // the water is a glow rather than a twinkling of points
     if (moonlight > 0.0) {
         float muMoon = dot(moonDirection, up);
         if (muMoon > 0.0) {
             vec3 mean = moonlight * sunThrough(airColumnsAt(0.0, muMoon))
                       * seaGlint(dir, moonDirection, normal, up, rough, masking, slopes, footprint, glints);
-            glitter += mean * seaSparkle(dir, glints, pixelAngle, 1, peak);
-            dazzle += mean * peak;
+            glitter += mean;
+            dazzle += mean;
         }
     }
     return addHighlight(shown, glitter * skyExposure, dazzle * skyExposure);

@@ -63,6 +63,7 @@ uniform vec4 sunSectors[2];   // how much each of the land's eight horizons coun
 uniform float eyeHeight;      // of the observer's eye above sea level (scene units)
 uniform vec3 groundAlbedo;    // color of the ground
 uniform vec3 nightSky;        // as in skyDomeFragment.glsl
+uniform float nightGround;    // how much brighter than the sky's exposure the ground is shown, as the eye adapts to it in the dark (skyDome.js)
 
 #include ./sea.glsl;
 
@@ -75,6 +76,10 @@ const float SHADOW_EDGE = 0.026;
 // The land has the observer's own horizon out to the first of these distances from them
 // (scene units: 150 m), and its own from the second (1.5 km)
 const vec2 OBSERVERS_SHADOW = vec2(0.000118, 0.00118);
+// The ground is shown up to nightGround times brighter at night from this far below the
+// horizon (the sine of the angle: about 4 degrees), and as bright as the sky shows it at the
+// horizon
+const float NIGHT_GROUND_BELOW = 0.07;
 // Land nearer than this (scene units: 30 m) has no air to speak of in front of it
 const float CLEAR_AIR = 0.0000235;
 // The land's own light is held below the sky's highlights: on screen it is as it comes up to
@@ -253,8 +258,14 @@ void main() {
                 irradiance += (muSun > 0.0 ? sunlight : sunThrough(airColumnsAt(height, muSun))) * (facing * lit);
             }
         }
+        // and the Moon's light on what faces it (moonlight, against the Sun's: 0 while it is
+        // down), through the air between, which is there with the daylight hidden as well
+        float facingMoon = dot(normal, moonDirection);
+        vec3 moonlit = facingMoon > 0.0
+            ? moonlight * sunThrough(airColumnsAt(height, max(dot(moonDirection, up), 0.0))) * facingMoon
+            : vec3(0.0);
         // the land's own light, as the screen shows it
-        color = landHighlights(groundAlbedo * irradiance * sunColor * (daylight * skyExposure));
+        color = landHighlights(groundAlbedo * (irradiance * daylight + moonlit) * sunColor * skyExposure);
     }
     if (sea > 0.0) {
         // The water's light, under the Sun as far as its disk is above the level sea and out
@@ -334,6 +345,13 @@ void main() {
     // At night the land is a dark shape against the glow of the night sky, which far land
     // fades toward (the sea has mirrored that glow already, and only fades)
     color += nightSky * (mix(0.25 * (1.0 - sea), 0.7, 1.0 - transmittance.g) * skyExposure);
+
+    // and is shown brighter than the sky's exposure would show it (nightGround), as the eye,
+    // adapted to the dark, sees the ground it looks at: it adapts to what is in front of it,
+    // and the ground in the dark is far darker than the sky over it. Not along the horizon,
+    // where the sky is in view too: the lift comes in over the first few degrees below it, so
+    // the far sea still mirrors the sky over it no brighter than that is.
+    color *= mix(1.0, nightGround, smoothstep(0.0, NIGHT_GROUND_BELOW, -mu));
 
     // and over it all the Sun's glare in the eye, which spills down over the land and the sea
     // under a low Sun as it does over the sky (skyFromGround.glsl)

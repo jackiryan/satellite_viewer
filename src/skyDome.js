@@ -168,6 +168,12 @@ export function starVisibility(sunAltitude) {
 const DARK_AIR_ALTITUDE = -(2 * Math.acos(EARTH_RADIUS / atmosphereShape(EARTH_RADIUS, PARAMETERS.atmosphereHeightScale).top)
     * 180 / Math.PI + 0.5);
 
+// How much brighter than the sky's exposure the land and the sea below the horizon are shown
+// in the dark: the eye adapts to the ground it looks at, which at night is far darker than the
+// sky over it. It comes in as the stars come out (starVisibility), and is the whole of it in a
+// dark night.
+const NIGHT_GROUND = 4;
+
 // The Moon's angular radius, as the sine of it: its light comes onto the sea as its disk
 // clears the observer's horizon
 const MOON_RADIUS = 0.0045;
@@ -341,7 +347,8 @@ export class SkyDome {
                 seaRipples: new THREE.Uniform(SEA.ripples * (mobile ? 1 : 1 - rippleShare())),
                 seaCrestColor: new THREE.Uniform(new THREE.Vector3(...SEA.crestColor)),
                 moonDirection: new THREE.Uniform(new THREE.Vector3(0, 1, 0)),
-                moonlight: new THREE.Uniform(0)
+                moonlight: new THREE.Uniform(0),
+                nightGround: new THREE.Uniform(1)
             },
             vertexShader: skyDomeVertexShader,
             fragmentShader: groundFragmentShader,
@@ -455,6 +462,9 @@ export class SkyDome {
         this.updateLand(observer, seen);
         this.uniforms.skyExposure.value = skyExposure(this.daylight ? sunAltitude : -90) / rendererExposure;
         this.skyMaterial.uniforms.starVisibility.value = starVisibility(sunAltitude);
+        // the ground lifted at night as the stars come out (groundFragment.glsl)
+        this.groundMaterial.uniforms.nightGround.value =
+            1 + (NIGHT_GROUND - 1) * starVisibility(this.daylight ? sunAltitude : -90);
         this.uniforms.sunlitAir.value = this.daylight && sunAltitude > DARK_AIR_ALTITUDE ? 1 : 0;
     }
 
@@ -490,23 +500,23 @@ export class SkyDome {
         count(first + 1, share);
     }
 
-    // The sea, where the observer has any in view (nothing is done where there is none): its
-    // waves as they are `seconds` into any steady count of real seconds (the wall clock: the
-    // sea doesn't race when the page's clock does), or still, for a viewer who has asked for
-    // less motion; and the Moon's light on the water, which goes by its phase and comes as it
-    // clears the observer's horizon.
+    // The Moon's light on the land and the water, which goes by its phase and comes as it
+    // clears the observer's horizon; and the sea, where the observer has any in view (nothing
+    // more is done where there is none): its waves as they are `seconds` into any steady
+    // count of real seconds (the wall clock: the sea doesn't race when the page's clock does),
+    // or still, for a viewer who has asked for less motion.
     // moonDirection: a unit vector toward the Moon from the observer, in the scene
     updateSea(seconds, observer, sunDirection, moonDirection) {
-        if (!observer.land.sea) {
-            return;
-        }
         const uniforms = this.groundMaterial.uniforms;
-        const still = prefersReducedMotion();
-        uniforms.seaTime.value = still ? STILL_SEA_TIME : seaTime(seconds);
-        rippleDrift(this.ripples, still ? STILL_SEA_TIME : seconds, uniforms.seaRippleOctaves.value);
         uniforms.moonDirection.value.copy(moonDirection);
         const skyline = observer.horizonSine(moonDirection.dot(observer.north), moonDirection.dot(observer.east));
         uniforms.moonlight.value = SEA.moonlight * moonPhaseLight(moonDirection.dot(sunDirection)) *
             THREE.MathUtils.smoothstep(moonDirection.dot(observer.up), skyline - MOON_RADIUS, skyline + MOON_RADIUS);
+        if (!observer.land.sea) {
+            return;
+        }
+        const still = prefersReducedMotion();
+        uniforms.seaTime.value = still ? STILL_SEA_TIME : seaTime(seconds);
+        rippleDrift(this.ripples, still ? STILL_SEA_TIME : seconds, uniforms.seaRippleOctaves.value);
     }
 }

@@ -76,10 +76,11 @@ export const SEA = {
     // share of the sunlight, where the waves are drawn as shapes (not on phones and Safari):
     // the glow of green-blue in a crest seen against the Sun. 0 turns it off.
     crestColor: [0.003, 0.03, 0.026],
-    // How bright the full Moon's path on the water is: the full Moon's light against the
-    // Sun's. (The true figure is about 0.0000025. The night's exposure is fixed, so this is
-    // set by eye, like the glow of the night sky in skyDome.js.)
-    moonlight: 0.000012
+    // How bright the full Moon's path on the water, and its light on the land, are: the full
+    // Moon's light against the Sun's. (The true figure is about 0.0000025. The night's
+    // exposure is fixed, so this is set by eye, like the glow of the night sky in skyDome.js:
+    // to an eye adapted to the dark, the full Moon's path is the brightest thing on the sea.)
+    moonlight: 0.00004
 };
 
 // The waves repeat after this long (s)
