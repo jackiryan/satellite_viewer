@@ -23,6 +23,14 @@
  *                  alone while it runs: scrolling over it zooms the globe.)
  *   --throttle N   slow the page's main thread down N times, for an idea of a slower computer
  *                  (the GPU is as fast as ever)
+ *   --mobile       emulate a phone: a 412 x 915 touch screen at 2.625x, with the user agent of
+ *                  Chrome on Android, so that the page takes its settings for mobile devices
+ *                  (smaller textures, for one). --width, --height, --dpr and --user-agent
+ *                  still say otherwise. Only the page is fooled: the CPU and GPU are this
+ *                  computer's (see --throttle), so this shows which texture calls a phone would
+ *                  make, not how long they would take it.
+ *   --user-agent S the user agent the page sees, instead of Chrome's own (Safari's, say, for
+ *                  the settings the page keeps for it)
  *   --gpu-sync     wait for the GPU after every texture call and every frame (by reading a pixel
  *                  back), and report that time too. This shows which call the GPU process spent
  *                  its time on, but it changes the timing: don't compare frame times with and
@@ -72,9 +80,11 @@ const flag = (name) => {
     return true;
 };
 const runs = Number(option('--runs', '3'));
-const width = Number(option('--width', '1440'));
-const height = Number(option('--height', '900'));
-const dpr = Number(option('--dpr', '2'));
+const mobile = flag('--mobile');
+const width = Number(option('--width', mobile ? '412' : '1440'));
+const height = Number(option('--height', mobile ? '915' : '900'));
+const dpr = Number(option('--dpr', mobile ? '2.625' : '2'));
+const userAgent = option('--user-agent', null);
 const quietMs = Number(option('--quiet', '3000'));
 const timeoutMs = Number(option('--timeout', '60000'));
 const outDir = option('--out', path.join('perf-results',
@@ -85,7 +95,8 @@ const gpuSync = flag('--gpu-sync');
 const urls = args;
 if (urls.length < 1 || urls.length > 2 || !(runs >= 1) || typeof WebSocket === 'undefined') {
     console.error('usage: node scripts/perf/zoom-hitch.mjs [--runs N] [--width N] [--height N] [--dpr N] ' +
-        '[--headless] [--throttle N] [--gpu-sync] [--quiet MS] [--timeout MS] [--out DIR] <urlA> [urlB]');
+        '[--headless] [--throttle N] [--mobile] [--user-agent S] [--gpu-sync] [--quiet MS] [--timeout MS] ' +
+        '[--out DIR] <urlA> [urlB]');
     if (typeof WebSocket === 'undefined') console.error('(this needs Node 22 or later)');
     process.exit(1);
 }
@@ -281,6 +292,13 @@ async function launchChrome() {
     };
 }
 
+// The user agent of this version of Chrome on an Android phone
+async function androidUserAgent(chrome) {
+    const { product } = await chrome.send('Browser.getVersion');
+    const major = /\/(\d+)/.exec(product)?.[1] ?? '130';
+    return `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${major}.0.0.0 Mobile Safari/537.36`;
+}
+
 // One page load: wait for the scene, zoom in, wait for the larger textures, return the record
 async function measure(chrome, url) {
     const { targetId } = await chrome.send('Target.createTarget', { url: 'about:blank' });
@@ -311,7 +329,14 @@ async function measure(chrome, url) {
         await send('Page.enable');
         await send('Network.enable');
         await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
-        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile: false });
+        await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: dpr, mobile });
+        if (mobile) {
+            await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+        }
+        const agent = userAgent ?? (mobile ? await androidUserAgent(chrome) : null);
+        if (agent !== null) {
+            await send('Emulation.setUserAgentOverride', { userAgent: agent });
+        }
         if (throttle > 1) {
             await send('Emulation.setCPUThrottlingRate', { rate: throttle });
         }
@@ -492,6 +517,7 @@ const rows = metrics.map(([name, get, unit]) => {
 });
 const summary = [
     `Zoom hitch, ${width} x ${height} at ${dpr}x${headless ? ', headless' : ''}` +
+    `${mobile ? ', as a phone' : ''}${userAgent !== null ? `, user agent "${userAgent}"` : ''}` +
     `${throttle > 1 ? `, main thread slowed ${throttle}x` : ''}` +
     `${gpuSync ? ', waiting for the GPU after every call' : ''}, ${runs} run(s) per URL`,
     ...urls.map((url, u) => `${urls.length === 2 ? 'AB'[u] : 'A'}: ${url}`),
