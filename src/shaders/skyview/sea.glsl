@@ -176,10 +176,18 @@ uniform vec4 seaRippleOctaves[SEA_RIPPLE_OCTAVES];
 // The pattern repeats after this many cells, so its drift can be handed over without growing
 // large: far more than the eye could match up
 const float RIPPLE_PERIOD = 1024.0;
-// The mean square slope of rippleNoise, for cells 1 long (RIPPLE_SLOPE in sea.js)
-const float RIPPLE_SLOPE = 0.5201;
+// The ripples' crests are sharp and their troughs broad and round, as a short wave's are,
+// and they run across the wind, a few times longer than the ripples are apart (rippleSlope):
+// how many times longer the pattern is drawn across the way it drifts than along it, and how
+// far its crests are rounded at the least (RIPPLE_STRETCH and RIPPLE_ROUNDING in sea.js)
+const float RIPPLE_STRETCH = 1.6;
+const float RIPPLE_ROUNDING = 0.02;
+// The mean square slope of the pattern as drawn (rippleSlope), for cells 1 long
+// (RIPPLE_SLOPE in sea.js)
+const float RIPPLE_SLOPE = 0.0794;
 // The wave number (radians per cell) the pattern's slopes are filtered as having: most of
-// them are in waves about 1.7 cells long
+// them are in waves about 1.7 cells long, along the way it drifts (and RIPPLE_STRETCH times
+// as long across it)
 const float RIPPLE_NUMBER = 4.0;
 // The crests of the waves are moved up to about this far (m) either way, by an amount that
 // changes over about SEA_BEND_SIZE (m), so they curve gently instead of running straight
@@ -213,6 +221,18 @@ vec3 rippleNoise(vec2 p) {
     vec2 slope = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
                + du * (u.yx * k + vec2(vb, vc) - va);
     return vec3(va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k, slope);
+}
+
+// The slope of the ripples' pattern at p (cells, along the way it drifts and across it). Its
+// height is -sqrt(n^2 + r^2), n being rippleNoise: folded down about the lines where n is 0,
+// which are the crests, sharp to within r (`rounding`), between broad, round troughs. Folding
+// halves the pattern's length, so n is read at half the rate; and across the way the pattern
+// drifts, it is read RIPPLE_STRETCH times slower still, so the crests run across the wind and
+// break off a few ripples long, rather than wandering every way as n's own lines do.
+vec2 rippleSlope(vec2 p, float rounding) {
+    vec3 n = rippleNoise(vec2(0.5 * p.x, 0.5 * p.y / RIPPLE_STRETCH));
+    float fold = -n.x / sqrt(n.x * n.x + rounding * rounding);
+    return fold * vec2(0.5 * n.y, 0.5 * n.z / RIPPLE_STRETCH);
 }
 
 // How far (m, east and north) the waves are read away from `place` (m), which bends their
@@ -584,15 +604,17 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
         vec2 axis = octave.xy;
         vec2 side = vec2(-axis.y, axis.x);
         float keep = min(waveKeep(axis * RIPPLE_NUMBER, ahead, along, across),
-                         waveKeep(side * RIPPLE_NUMBER, ahead, along, across));
+                         waveKeep(side * (RIPPLE_NUMBER / RIPPLE_STRETCH), ahead, along, across));
         float octaveSlope = RIPPLE_SLOPE * dot(axis, axis) * octave.w * octave.w;
         rough += octaveSlope * (1.0 - keep * keep);
         slopes += octaveSlope;
         masking += octaveSlope;
         if (keep > 0.01) {
-            // (each octave on its own part of the pattern)
-            vec3 ripple = rippleNoise(vec2(dot(axis, ripplePlace) + octave.z, dot(side, ripplePlace)) + 131.0 * float(o));
-            slope += (octave.w * keep) * (ripple.y * axis + ripple.z * side);
+            // (each octave on its own part of the pattern; its crests rounded more as it
+            // fades, so that a crest far thinner than a pixel doesn't shimmer)
+            vec2 ripple = rippleSlope(vec2(dot(axis, ripplePlace) + octave.z, dot(side, ripplePlace)) + 131.0 * float(o),
+                                      RIPPLE_ROUNDING / max(keep, 0.2));
+            slope += (octave.w * keep) * (ripple.x * axis + ripple.y * side);
         }
     }
 #endif

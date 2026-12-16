@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     SEA, WAVE_LOOP, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CRESTED_WAVE_COUNT, CREST_SLOPE, seaWaves, seaTime, moonPhaseLight,
-    RIPPLE_OCTAVES, RIPPLE_SLOPE, RIPPLE_CELLS, RIPPLE_PERIOD, waveShare, rippleShare, rippleOctaves, rippleDrift
+    RIPPLE_OCTAVES, RIPPLE_SLOPE, RIPPLE_CELLS, RIPPLE_PERIOD, RIPPLE_STRETCH, RIPPLE_ROUNDING, waveShare, rippleShare, rippleOctaves, rippleDrift
 } from '../src/sea.js';
 
 const TWO_PI = 2 * Math.PI;
@@ -208,6 +208,13 @@ function rippleNoise(px, py) {
     return [va + ux * (vb - va) + uy * (vc - va) + ux * uy * k, slope[0], slope[1]];
 }
 
+// and folded into sharp crests, stretched across the wind (rippleSlope): its slope
+function rippleSlope(px, py, rounding) {
+    const [v, dx, dy] = rippleNoise(0.5 * px, 0.5 * py / RIPPLE_STRETCH);
+    const fold = -v / Math.sqrt(v * v + rounding * rounding);
+    return [fold * 0.5 * dx, fold * 0.5 * dy / RIPPLE_STRETCH];
+}
+
 test('the ripples\' pattern has the slope the shader takes it to have, and repeats where it says', () => {
     let squares = 0;
     let worst = 0;
@@ -216,7 +223,8 @@ test('the ripples\' pattern has the slope the shader takes it to have, and repea
         // a spread of places that look random, with no pattern of their own to line up with it
         const x = fract(i * 0.7548776662) * 300 + 0.5, y = fract(i * 0.5698402910) * 300 + 0.5;
         const [v, dx, dy] = rippleNoise(x, y);
-        squares += dx * dx + dy * dy;
+        const [sx, sy] = rippleSlope(x, y, RIPPLE_ROUNDING);
+        squares += sx * sx + sy * sy;
         const h = 1e-4;
         worst = Math.max(worst, Math.abs((rippleNoise(x + h, y)[0] - rippleNoise(x - h, y)[0]) / (2 * h) - dx),
             Math.abs((rippleNoise(x, y + h)[0] - rippleNoise(x, y - h)[0]) / (2 * h) - dy));
@@ -225,7 +233,7 @@ test('the ripples\' pattern has the slope the shader takes it to have, and repea
             assert.ok(Math.abs(w - v) < 1e-9);
         }
     }
-    assert.ok(Math.abs(squares / n - RIPPLE_SLOPE) < 0.02, `mean square slope ${squares / n}`);
+    assert.ok(Math.abs(squares / n / RIPPLE_SLOPE - 1) < 0.04, `mean square slope ${squares / n}`);
     assert.ok(worst < 1e-5, `slope off by ${worst}`);
 });
 

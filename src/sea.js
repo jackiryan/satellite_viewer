@@ -115,10 +115,15 @@ export const SHORTEST_CAPILLARY = 0.005;
 // function. (A sine's is 1/2.) The shader has the same number.
 export const CREST_SLOPE = 0.10763;
 
-// The ripples' pattern (rippleNoise in shaders/skyview/sea.glsl): its mean square slope, for
-// cells 1 long, and how many of its cells long its slopes mostly are. The pattern repeats
-// after RIPPLE_PERIOD cells, which its drift is taken within.
-export const RIPPLE_SLOPE = 0.5201;
+// The ripples' pattern (rippleSlope in shaders/skyview/sea.glsl): a smooth random pattern
+// folded down into sharp crests between broad troughs, rounded to within RIPPLE_ROUNDING,
+// and drawn RIPPLE_STRETCH times longer across the wind than along it, so its crests run
+// across the wind; its mean square slope, for cells 1 long; and how many of its cells long
+// its slopes mostly are, along the wind. The pattern repeats after RIPPLE_PERIOD cells, which
+// its drift is taken within.
+export const RIPPLE_STRETCH = 1.6;
+export const RIPPLE_ROUNDING = 0.02;
+export const RIPPLE_SLOPE = 0.0794;
 export const RIPPLE_CELLS = 1.67;
 export const RIPPLE_PERIOD = 1024;
 const GOLDEN = (Math.sqrt(5) - 1) / 2;
