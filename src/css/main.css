@@ -1721,6 +1721,62 @@ a, button, input, select {
     }
 }
 
+/* Sky view, on phones and tablets: the button that has the view follow the phone as it is
+   held up to the sky (deviceLook.js), in the top corner of the scene, like a map's compass
+   button. Lit, like the switch's own page (.view-switch-option), while the view follows the
+   phone. */
+.device-look {
+    position: fixed;
+    top: calc(var(--header-height) + 0.75rem);
+    right: calc(0.75rem + var(--safe-right));
+    /* under the menus, which drop down over it */
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 2.5rem;
+    height: 2.5rem;
+    padding: 0;
+    background-color: var(--slate-950);
+    border: var(--border-width) solid var(--slate-850);
+    border-radius: 0.5rem;
+    box-shadow: 0 0.5rem 1.5rem rgba(0, 0, 0, 0.5);
+    color: var(--slate-50);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.1s ease-out, color 0.1s ease-out;
+}
+
+.device-look[hidden] {
+    display: none;
+}
+
+.device-look[aria-pressed="true"] {
+    background-color: var(--slate-50);
+    color: var(--slate-950);
+}
+
+.device-look:focus-visible {
+    outline: var(--border-width) solid var(--blue-250);
+    outline-offset: var(--border-thin);
+}
+
+.device-look svg {
+    width: 1.5rem;
+    height: 1.5rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.75px;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .device-look {
+        transition: none;
+    }
+}
+
 /* "Go To Time" in the settings menu: a field like the Location menu's (.location-input, which
    has the rules they share). The field takes the menu's width rather than setting it, and the
    menu is wide enough for a date and time (.clock's --settings-width). */

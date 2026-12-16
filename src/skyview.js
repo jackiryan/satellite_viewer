@@ -53,6 +53,9 @@ import { horizonExtremes } from './terrainHorizon.js';
 import { markSkyFrame } from './perfMarks.js';
 import { readViewParams } from './viewLink.js';
 import { ViewSwitch } from './viewSwitch.js';
+import { isMobile } from './device.js';
+import { DeviceLook } from './deviceLook.js';
+import { magneticDeclination } from './magneticDeclination.js';
 // The star sphere's own vertex shader looks up the stars in model space, so the sphere can be
 // turned to the observer's sky (the satellites page's shader looks them up in world space)
 import starsVertexShader from './shaders/skybox/skyVertex.glsl';
@@ -60,6 +63,8 @@ import starsVertexShader from './shaders/skybox/skyVertex.glsl';
 let camera, controls, scene, renderer, stats;
 let skybox, skyDome, moon, moonOccluder, sun, planets, labels;
 let groupMap, satellitePointer, locationPicker;
+// the phone's sensors, which the view can follow (initDeviceLook), where there are any
+let deviceLook;
 let terrainLoader;
 // Whether the land around the observer has been asked for yet (requestTerrain), and whether
 // the stars and the satellites the page opens with have come, which it waits for
@@ -89,6 +94,9 @@ const interactiveLayer = 1;
 // The land around the observer isn't asked for until the sky is up, or this long (ms) after
 // the page opens if it still isn't (see init)
 const TERRAIN_HOLD = 15000;
+
+// How long a notice about the phone's sensors stays up (ms)
+const DEVICE_NOTICE_MS = 6000;
 
 // The share of the starlight that the daylight sky lets through (starVisibility in skyDome.js)
 // below which the stars aren't drawn: with the Sun more than 24 degrees up. The sky is added to
@@ -159,6 +167,7 @@ function init() {
 
     observer.update(now);
     camera.position.copy(observer.position);
+    initDeviceLook();
 
     updateClock(now);
     stats = addStats();
@@ -226,6 +235,7 @@ function init() {
             requestTerrain();
             groupMap?.setObserverChanged();
             updateReadout();
+            updateDeclination();
         },
         // the map's day and night follow the page's clock
         getDate: () => clock.now()
@@ -240,6 +250,74 @@ function init() {
         // in case the sky is a long time coming (see releaseTerrain)
         setTimeout(() => releaseTerrain(true), TERRAIN_HOLD);
     }
+}
+
+/* On phones and tablets, the button that has the view follow the phone (deviceLook.js), so
+ * that it shows the sky the phone is held up to. It is shown where the browser has the
+ * sensors' events; whether the phone has the sensors only shows once it is tapped, and a short
+ * notice says so if it hasn't, or if the user didn't give leave to read them. Turning the view
+ * to a satellite stops following the phone (the controls' 'deviceend').
+ */
+function initDeviceLook() {
+    const button = document.getElementById('device-look');
+    if (!button || !isMobile || !DeviceLook.supported()) return;
+    deviceLook = new DeviceLook();
+
+    // a notice like the one that a satellite is below the horizon (skySatellitePointer.js)
+    const notice = document.createElement('div');
+    notice.className = 'tooltip sky-satellite-notice';
+    notice.setAttribute('role', 'status');
+    notice.style.display = 'none';
+    document.querySelector('main').appendChild(notice);
+    let noticeTimer = null;
+    const say = (text) => {
+        clearTimeout(noticeTimer);
+        notice.textContent = text;
+        notice.style.display = text ? 'block' : 'none';
+        if (text) noticeTimer = setTimeout(() => say(''), DEVICE_NOTICE_MS);
+    };
+
+    const press = (on) => button.setAttribute('aria-pressed', String(on));
+    // a start is under way: Safari may be asking the user, and the sensors' first reading is
+    // waited for. Tapped again meanwhile, it is called off.
+    let starting = false;
+    const stop = () => {
+        starting = false;
+        deviceLook.stop();
+        press(false);
+    };
+
+    button.addEventListener('click', async () => {
+        if (starting || controls.followingDevice) {
+            controls.stopFollowingDevice();
+            stop();
+            return;
+        }
+        starting = true;
+        press(true);
+        say('');
+        // (the first thing done, as Safari only asks for leave from within the tap)
+        const status = await deviceLook.start();
+        if (!starting) return;
+        starting = false;
+        if (status !== 'started') {
+            stop();
+            say(status === 'denied' ? 'The browser didn\'t allow the motion sensors'
+                : 'This device doesn\'t say which way it is facing');
+            return;
+        }
+        updateDeclination();
+        controls.followDevice(deviceLook);
+        if (!deviceLook.hasCompass) say('No compass here: drag the sky sideways to line it up');
+    });
+    controls.addEventListener('deviceend', stop);
+    button.hidden = false;
+}
+
+// A phone's compass finds magnetic north: how far that is from true north where the observer
+// stands, now (the sky view is mostly looked at where one is)
+function updateDeclination() {
+    deviceLook?.setDeclination(magneticDeclination(observer.latitude, observer.longitude, new Date(), observer.height));
 }
 
 // The land where the page opens is some thirty tiles, 2 to 3 MB, and nothing waits on it: the

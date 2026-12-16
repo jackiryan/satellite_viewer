@@ -446,6 +446,18 @@
         <div id="sky-labels" class="sky-labels" aria-hidden="true"></div>
         <!-- Where the view is pointing ("Facing S · 30° up"), which skyview.js writes here -->
         <div id="view-readout" class="view-readout" aria-live="off"></div>
+        <!-- On phones and tablets: turns the sky as the phone is turned, so that the screen
+             shows the sky behind it (deviceLook.js). skyview.js shows it where the browser has
+             the sensors' events. -->
+        <button id="device-look" class="device-look" type="button" aria-pressed="false"
+            aria-label="Look around by moving your phone" title="Look around by moving your phone" hidden>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" aria-hidden="true">
+                <!-- a phone, swaying -->
+                <rect x="8" y="3.5" width="8" height="17" rx="1.75" />
+                <path d="M11,17.5h2" />
+                <path d="M4.75,8.5a6,6 0 0 0 0,7M19.25,8.5a6,6 0 0 1 0,7" />
+            </svg>
+        </button>
         <!-- Shown by skyview.js where the browser can't draw the sky, or can't run the
              satellites' workers, instead of leaving a blank page or an empty sky unexplained -->
         <div id="webgl-notice" class="page-notice" role="alert" hidden>

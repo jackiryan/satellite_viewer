@@ -60,8 +60,15 @@
  *                                  doesn't carry on over, as a drag does).
  *   tap or click                   dispatched as a 'tap' event, for picking things in the sky
  *
- * Events: 'start' and 'end' around a drag or pinch, and 'tap' with { clientX, clientY,
- * pointerType }.
+ * On a phone the view can follow the phone instead (followDevice, with deviceLook.js): it is
+ * then turned as the phone is held, rolled with it, and as low as it points, and none of the
+ * above turns it, except that a drag turns the sky about the zenith only, to line it up with
+ * the real one where the phone's compass is off (or the phone has none). That stays until
+ * followDevice is called again. Pinching and the wheel still zoom, and taps still pick. Turning
+ * the view to something (lookAt, setView) stops following the phone, with a 'deviceend' event.
+ *
+ * Events: 'start' and 'end' around a drag or pinch, 'tap' with { clientX, clientY,
+ * pointerType }, and 'deviceend'.
  */
 import * as THREE from 'three';
 import { easeInOutCubic, prefersReducedMotion } from './motion.js';
@@ -164,8 +171,13 @@ const ZOOM_EASE_SECONDS = 0.08;
 const KEY_PAN_RATE = 0.5;
 const KEY_ZOOM_RATE = 1;
 
-// How long lookAt() takes to turn the view (seconds)
+// How long lookAt() takes to turn the view (seconds), which is also how long the view takes to
+// go over to the way the phone faces when it starts following it
 const LOOK_SECONDS = 0.9;
+
+// Following the phone, the view eases toward the way it faces with this time constant
+// (seconds), which smooths the sensors' tremor without lagging noticeably behind
+const DEVICE_SMOOTH_SECONDS = 0.04;
 
 const PAN_KEYS = {
     ArrowLeft: [-1, 0],
@@ -187,6 +199,7 @@ const _direction = new THREE.Vector3();
 const _onward = new THREE.Vector3();
 const _axis = new THREE.Vector3();
 const _turn = new THREE.Quaternion();
+const _deviceView = new THREE.Quaternion();
 const _angles = { azimuth: 0, altitude: 0, roll: 0 };
 const _level = { spin: NaN, purchase: 0 };
 const Y_AXIS = new THREE.Vector3(0, 1, 0);
@@ -276,6 +289,13 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.velocity = new THREE.Vector3();
         this.samples = [];             // recent { time, orientation } of the drag
         this.animation = null;         // set by lookAt()
+        // Following the phone (followDevice): what gives its orientation, or null; the turn
+        // (radians about the zenith) that lines it up with the sky; whether the phone had found
+        // north when that was set; and the move over to it, as { elapsed, from }, or null
+        this.device = null;
+        this.deviceTurn = 0;
+        this.deviceNorth = null;
+        this.deviceEntry = null;
         this.keys = new Set();         // keys held down
         this.rested = Infinity;        // seconds since a pointer was last down (see updateLevel)
         // the canvas's client rect, read when a press starts or the wheel turns (not every
@@ -315,6 +335,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
     // Look at once toward an azimuth and altitude (degrees), with the horizon level, and
     // optionally set the field of view. Stops any animation and coasting.
     setView(azimuth, altitude, fov) {
+        this.stopFollowingDevice();
         this.animation = null;
         this.stopMotion();
         levelOrientation(wrapAzimuth(azimuth), THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, 90), this.orientation);
@@ -338,6 +359,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
      * arrives level, unless it is going near the zenith: there it arrives as it comes.
      */
     lookAt(direction) {
+        this.stopFollowingDevice();
         const { azimuth, altitude } = this.observer.altAz(direction);
         const toAltitude = THREE.MathUtils.clamp(altitude, MIN_ALTITUDE, 90);
         const to = localDirection(azimuth, toAltitude, new THREE.Vector3());
@@ -393,6 +415,85 @@ export class SkyViewControls extends THREE.EventDispatcher {
         return this.view.roll;
     }
 
+    // ---- Following the phone --------------------------------------------------------------
+
+    /* Turn the view as the phone is held (see the top of this file). `source` gives the camera's
+     * orientation in the observer's local frame, from its orientation(target), which gives null
+     * until it has one, and says with `north` whether that is from true north. The view goes
+     * over to it smoothly from where it is. A phone that hasn't found north is taken to face the
+     * way the view does to start with.
+     */
+    followDevice(source) {
+        this.animation = null;
+        this.stopMotion();
+        this.keys.clear();
+        this.device = source;
+        this.deviceTurn = 0;
+        this.deviceNorth = null;
+        this.deviceEntry = prefersReducedMotion() ? null : { elapsed: 0, from: this.orientation.clone() };
+    }
+
+    // Stop following the phone, if the view was, and say so with a 'deviceend' event. The view
+    // stays where it is, and is levelled from there as if it had been let go.
+    stopFollowingDevice() {
+        if (!this.device) return;
+        this.device = null;
+        this.deviceEntry = null;
+        this.rested = 0;
+        this.dispatchEvent({ type: 'deviceend' });
+    }
+
+    get followingDevice() {
+        return this.device !== null;
+    }
+
+    // Turn the view toward the way the phone faces
+    updateDevice(dt) {
+        const target = this.device.orientation(_deviceView);
+        if (target === null) return;
+        const north = this.device.north;
+        if (north !== this.deviceNorth) {
+            // Lined up with north as the phone's compass has it, or without one (or before it
+            // has found north) with the view as it was. A change from one to the other later
+            // is a jump, which the view goes over to smoothly.
+            this.deviceTurn = north ? 0
+                : (viewAngles(target, _angles).azimuth - this.view.azimuth) * DEG;
+            if (this.deviceNorth !== null && !prefersReducedMotion()) {
+                this.deviceEntry = { elapsed: 0, from: this.orientation.clone() };
+            }
+            this.deviceNorth = north;
+        }
+        target.premultiply(_turn.setFromAxisAngle(Y_AXIS, this.deviceTurn));
+
+        const entry = this.deviceEntry;
+        if (entry) {
+            entry.elapsed += dt;
+            const t = Math.min(1, entry.elapsed / LOOK_SECONDS);
+            this.orientation.copy(entry.from).slerp(target, easeInOutCubic(t));
+            if (t === 1) this.deviceEntry = null;
+        } else {
+            this.orientation.slerp(target, 1 - Math.exp(-dt / DEVICE_SMOOTH_SECONDS));
+        }
+    }
+
+    /* A drag while following the phone: turn the sky about the zenith so that the compass
+     * direction of the point held is under the pointer, and keep that turn, to line the view up
+     * with the real sky. Its height is the phone's to say. A point held near the zenith, or
+     * moved to near it, has hardly any compass direction to go by, and doesn't turn it.
+     */
+    turnDevice(hold, clientX, clientY) {
+        const under = this.localDirectionUnder(clientX, clientY, _direction);
+        const held = hold.local;
+        if (Math.hypot(under.x, under.z) < 0.05 || Math.hypot(held.x, held.z) < 0.05) return;
+        // the turn about the zenith from the one to the other
+        const angle = Math.atan2(under.z * held.x - under.x * held.z, under.x * held.x + under.z * held.z);
+        spinAbout(this.orientation, Y_AXIS, angle);
+        this.deviceTurn += angle;
+        this.deviceEntry = null;
+        hold.x = clientX;
+        hold.y = clientY;
+    }
+
     // ---- Per frame ------------------------------------------------------------------------
 
     // Call once per frame, after observer.update() and before anything reads the camera.
@@ -410,6 +511,15 @@ export class SkyViewControls extends THREE.EventDispatcher {
         }
 
         this.rested = this.pointers.size > 0 ? 0 : this.rested + dt;
+
+        if (this.device) {
+            // the phone turns the view, as it is held; the keys only zoom
+            this.updateDevice(dt);
+            this.updateKeys(dt);
+            this.updateZoom(dt);
+            this.applyOrientation();
+            return;
+        }
 
         // how far (radians) the view turns of its own accord in this frame, and how far it was
         // rolled before it did
@@ -479,6 +589,7 @@ export class SkyViewControls extends THREE.EventDispatcher {
                 zoom += 1;
             }
         }
+        if (this.device) x = y = 0;
         const step = KEY_PAN_RATE * this.fov * dt * DEG;
         if (x !== 0) {
             // Left and right turn the view about the zenith, east for right. A degree of that
@@ -763,7 +874,10 @@ export class SkyViewControls extends THREE.EventDispatcher {
             this.grab.pointerId = event.pointerId;
             this.samples.length = 0;
         }
-        if (this.grab && this.grab.pointerId === event.pointerId) {
+        if (this.grab && this.grab.pointerId === event.pointerId && this.device) {
+            this.turnDevice(this.grab, event.clientX, event.clientY);
+            this.applyOrientation();
+        } else if (this.grab && this.grab.pointerId === event.pointerId) {
             this.follow(this.grab, event.clientX, event.clientY);
             this.recordSample();
             this.applyOrientation();
@@ -800,7 +914,8 @@ export class SkyViewControls extends THREE.EventDispatcher {
                 this.samples.length = 0;
                 return;
             }
-        } else if (this.grab && this.grab.pointerId === event.pointerId && event.type === 'pointerup') {
+        } else if (this.grab && this.grab.pointerId === event.pointerId && event.type === 'pointerup'
+            && !this.device) {
             this.startInertia();
         }
 
@@ -861,7 +976,8 @@ export class SkyViewControls extends THREE.EventDispatcher {
         const tanHalf = pinch.tanHalfFov * pinch.spread / spread;
         this.setFov(2 * Math.atan(tanHalf) / DEG);
         this.targetFov = this.fov;
-        this.follow(pinch, x, y);
+        // (following the phone, the sky turns with the phone, not the fingers)
+        if (!this.device) this.follow(pinch, x, y);
         this.applyOrientation();
     }
 
@@ -919,9 +1035,10 @@ export class SkyViewControls extends THREE.EventDispatcher {
         this.velocity.set(0, 0, 0);
         this.targetFov = THREE.MathUtils.clamp(this.targetFov * Math.exp(delta * WHEEL_ZOOM_PER_PIXEL),
             MIN_FOV, MAX_FOV);
-        // zoom about the point under the cursor, as it is when the wheel turns
+        // zoom about the point under the cursor, as it is when the wheel turns (following the
+        // phone, about the middle of the view, which is where the phone points)
         this.rect = this.domElement.getBoundingClientRect();
-        this.zoomAnchor = this.hold(event.clientX, event.clientY);
+        this.zoomAnchor = this.device ? null : this.hold(event.clientX, event.clientY);
     }
 
     onKeyDown(event) {
