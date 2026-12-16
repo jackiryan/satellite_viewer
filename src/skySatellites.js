@@ -6,10 +6,13 @@
  *
  *   - Each group is a THREE.Points cloud instead of an InstancedMesh of satellite models, which
  *     would be far too small to see from hundreds of km away. The points read their positions
- *     straight from the shared buffer of instance matrices that the workers write
- *     (satelliteWorker.js), so nothing is copied on the main thread. The shaders
- *     (shaders/skyview/satellitePoints*.glsl) size each point by its distance, dim the ones in the
- *     Earth's shadow and drop the ones below the horizon.
+ *     and velocities straight from the snapshots that the workers write in shared memory
+ *     (satelliteSnapshot.js), so nothing is copied on the main thread, and the GPU is only sent
+ *     a group's positions when its worker has a new snapshot of them. The shaders
+ *     (shaders/skyview/satellitePoints*.glsl) carry each satellite forward from its snapshot to
+ *     the time of the frame, size each point by its distance, dim the ones in the Earth's
+ *     shadow and drop the ones below the horizon. Everything here that asks where a satellite
+ *     is carries it forward the same way, to the time of the frame on the screen.
  *
  * The horizon, here and throughout, is the observer's (observer.js): the skyline of the land
  * around them once that has been worked out (terrainHorizon.js), and the level horizon until
@@ -38,6 +41,9 @@ import gstime from './gstime.js';
 import { SatelliteGroupMap, selectionKey, DEFAULT_GROUP_COLOR } from './satelliteGroupMap.js';
 import { KM_TO_SCENE } from './frames.js';
 import { PassTrackWindow, TRACK_MAX_PIECES, nextRiseTime } from './passTrack.js';
+import {
+    GM_SCENE, SNAPSHOT_STRIDE, SnapshotReader, carryForward, createSnapshotBuffers
+} from './satelliteSnapshot.js';
 import vertexShader from './shaders/skyview/satellitePointsVertex.glsl';
 import fragmentShader from './shaders/skyview/satellitePointsFragment.glsl';
 
@@ -85,8 +91,14 @@ export class SkySatelliteMap extends SatelliteGroupMap {
             uSunDirection: new THREE.Uniform(new THREE.Vector3(1, 0, 0)),
             uEarthRadius: new THREE.Uniform(EARTH_RADIUS),
             uKmPerUnit: new THREE.Uniform(1 / KM_TO_SCENE),
-            uPixelRatio: new THREE.Uniform(1)
+            uPixelRatio: new THREE.Uniform(1),
+            // for carrying the satellites forward from their snapshots
+            uGravity: new THREE.Uniform(GM_SCENE)
         };
+
+        // The simulation time (ms) of the frame on the screen, which every satellite is
+        // carried forward to (update)
+        this.frameTime = clock.now().getTime();
 
         // Bumped by every change to the selection (announceSelection), so the pass tracks
         // know to follow it
@@ -130,6 +142,7 @@ export class SkySatelliteMap extends SatelliteGroupMap {
 
         // Scratch objects
         this.position = new THREE.Vector3();
+        this.picked = new THREE.Vector3();
         this.lookDirection = new THREE.Vector3();
         this.altAz = { azimuth: 0, altitude: 0 };
         this.viewProjection = new THREE.Matrix4();
@@ -138,23 +151,40 @@ export class SkySatelliteMap extends SatelliteGroupMap {
 
     /* Groups */
 
-    // As SatelliteGroupMap.initGroup, but the group is a THREE.Points cloud whose positions are
-    // the workers' instance matrices themselves: an interleaved buffer over the shared array,
-    // 16 floats to a satellite, with the position at elements 12-14.
+    // As SatelliteGroupMap.initGroup, but the group is a THREE.Points cloud whose positions and
+    // velocities are the worker's snapshots themselves (satelliteSnapshot.js): a geometry for
+    // each slot, an interleaved buffer over that slot of the shared array, of which the group
+    // draws the one for the slot it holds (takeSnapshot).
     async initGroup(groupUrl, count, baseColor) {
         const color = new THREE.Color(baseColor ?? DEFAULT_GROUP_COLOR);
 
-        const sharedTransformBuffer = new SharedArrayBuffer(count * 16 * 4);
-        const matrices = new THREE.InterleavedBuffer(new Float32Array(sharedTransformBuffer), 16);
-        matrices.setUsage(THREE.DynamicDrawUsage);
-        const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(matrices, 3, 12));
+        const groupDb = await this.fetchEntities(groupUrl);
+        if (groupDb === undefined) {
+            return;
+        }
+        const entities = Object.values(groupDb.entities);
+        // (the count in the index of the groups can be a little behind the group's own file)
+        count = entities.length;
+
+        const buffers = createSnapshotBuffers(count);
+        const snapshot = new SnapshotReader(buffers);
+        const slots = snapshot.slotArrays().map((array) => {
+            const slot = new THREE.InterleavedBuffer(array, SNAPSHOT_STRIDE);
+            slot.setUsage(THREE.DynamicDrawUsage);
+            const geometry = new THREE.BufferGeometry();
+            geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(slot, 3, 0));
+            geometry.setAttribute('velocity', new THREE.InterleavedBufferAttribute(slot, 3, 3));
+            return geometry;
+        });
 
         const material = new THREE.ShaderMaterial({
             name: 'SkySatellitePoints',
             uniforms: {
                 ...this.uniforms,
-                uColor: new THREE.Uniform(color)
+                uColor: new THREE.Uniform(color),
+                // how old the snapshot drawn is at the time of the frame (seconds of simulation
+                // time, see update)
+                uAge: new THREE.Uniform(0)
             },
             vertexShader,
             fragmentShader,
@@ -164,25 +194,13 @@ export class SkySatelliteMap extends SatelliteGroupMap {
             depthWrite: false
         });
 
-        const points = new THREE.Points(geometry, material);
+        const points = new THREE.Points(slots[snapshot.slot], material);
         points.name = groupUrl;
-        // The parent class, and anything written for the satellites page, read a group's
-        // satellites from mesh.instanceMatrix.array and mesh.count, as on an InstancedMesh.
-        // These are the same buffer and count; setting needsUpdate on the buffer uploads it.
-        points.instanceMatrix = matrices;
-        points.count = count;
         points.layers.enable(this.layer);
         // after the Moon and the Sun, before the pass tracks (renderOrder 3) and the ground
         points.renderOrder = 2;
         // the satellites move, and are all around the observer
         points.frustumCulled = false;
-
-        const groupDb = await this.fetchEntities(groupUrl);
-        if (groupDb === undefined) {
-            geometry.dispose();
-            material.dispose();
-            return;
-        }
 
         // displayed is false until the worker has written the first positions
         this.map.set(groupUrl, {
@@ -193,7 +211,12 @@ export class SkySatelliteMap extends SatelliteGroupMap {
             color,
             // each satellite's { noradId, tleLine1, tleLine2 }, in the same order as in the
             // worker, for the satrecs made on the main thread (getSatrec)
-            entities: Object.values(groupDb.entities)
+            entities,
+            count,
+            // the page's side of the worker's snapshots of the group, and a geometry for each
+            // of their slots
+            snapshot,
+            slots
         });
 
         this.workerPool.registerCallback(groupUrl, (event) => {
@@ -208,9 +231,10 @@ export class SkySatelliteMap extends SatelliteGroupMap {
             data: {
                 url: groupUrl,
                 groupData: this.JSONtoArrayBuffer(groupDb),
-                buffer: sharedTransformBuffer
+                buffer: buffers.data,
+                control: buffers.control
             }
-        });
+        }, count);
     }
 
     announceSelection() {
@@ -240,8 +264,13 @@ export class SkySatelliteMap extends SatelliteGroupMap {
 
     // Call every frame, after observer.update(date), with the same simulation time
     update(date = this.clock.now()) {
-        // uploads the positions the workers wrote since the last frame
-        super.update();
+        this.frameTime = date.getTime();
+        for (const group of this.map.values()) {
+            if (group.displayed) {
+                this.takeSnapshot(group);
+                group.mesh.material.uniforms.uAge.value = this.snapshotAge(group);
+            }
+        }
 
         this.uniforms.uObserverPosition.value.copy(this.observer.position);
         this.uniforms.uObserverUp.value.copy(this.observer.up);
@@ -250,6 +279,59 @@ export class SkySatelliteMap extends SatelliteGroupMap {
 
         this.updateRings();
         this.updateTracks(date);
+    }
+
+    /* Snapshots */
+
+    // Take the worker's newest snapshot of the group, if it has one the page hasn't taken yet.
+    // The group draws it from the next frame on, which is when it goes to the GPU: a group's
+    // positions are sent no more often than its worker works them out. Done each frame, and
+    // before anything reads a group's positions, so that a group just shown has its first
+    // positions at once.
+    takeSnapshot(group) {
+        const { snapshot, mesh } = group;
+        if (!snapshot.take()) {
+            return;
+        }
+        const geometry = group.slots[snapshot.slot];
+        geometry.attributes.position.data.needsUpdate = true;
+        mesh.geometry = geometry;
+    }
+
+    // How far (seconds of simulation time) the frame on the screen is after the group's
+    // snapshot: how far its satellites are carried forward. 0 until it has one.
+    snapshotAge(group) {
+        const age = (this.frameTime - group.snapshot.time) / 1000;
+        return Number.isFinite(age) ? age : 0;
+    }
+
+    // Where the satellite is drawn: its position in the scene, carried forward from its
+    // snapshot to the time of the frame on the screen, copied into target and returned. null
+    // if its group isn't displayed or it has no valid position.
+    getSatellitePosition(groupUrl, satId, target) {
+        const group = this.map.get(groupUrl);
+        if (group === undefined || !group.displayed) {
+            return null;
+        }
+        this.takeSnapshot(group);
+        const { snapshot } = group;
+        return carryForward(snapshot.array, snapshot.offset(satId), this.snapshotAge(group), target);
+    }
+
+    // A normal of the plane the satellite orbits in, its position times its velocity, copied
+    // into target and returned, or null as getSatellitePosition
+    getSatelliteOrbitNormal(groupUrl, satId, target) {
+        const group = this.map.get(groupUrl);
+        if (group === undefined || !group.displayed) {
+            return null;
+        }
+        this.takeSnapshot(group);
+        const a = group.snapshot.array;
+        const o = group.snapshot.offset(satId);
+        target.set(a[o + 1] * a[o + 5] - a[o + 2] * a[o + 4],
+            a[o + 2] * a[o + 3] - a[o] * a[o + 5],
+            a[o] * a[o + 4] - a[o + 1] * a[o + 3]);
+        return target.lengthSq() > 0 ? target.normalize() : null;
     }
 
     /* Selection rings */
@@ -531,19 +613,20 @@ export class SkySatelliteMap extends SatelliteGroupMap {
         const m = this.viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).elements;
         const observer = this.observer;
         const toSatellite = this.lookDirection;
+        const p = this.picked;
 
         let best = null;
         let bestDistSq = radiusPx * radiusPx;
         for (const [groupUrl, group] of this.map) {
             if (!group.displayed) continue;
-            const a = group.mesh.instanceMatrix.array;
-            const count = group.mesh.count;
-            for (let i = 0; i < count; i++) {
-                const o = i * 16;
-                const px = a[o + 12], py = a[o + 13], pz = a[o + 14];
-                // the worker zeroes the matrix of a satellite with no valid position; written so
-                // that a NaN position is skipped too
-                if (!(px * px + py * py + pz * pz > 0)) continue;
+            this.takeSnapshot(group);
+            const a = group.snapshot.array;
+            const age = this.snapshotAge(group);
+            const base = group.snapshot.offset(0);
+            for (let i = 0; i < group.count; i++) {
+                // where it is drawn; null for a satellite with no valid position
+                if (carryForward(a, base + i * SNAPSHOT_STRIDE, age, p) === null) continue;
+                const px = p.x, py = p.y, pz = p.z;
 
                 // project to the screen; w is the distance in front of the camera
                 const w = m[3] * px + m[7] * py + m[11] * pz + m[15];
@@ -567,7 +650,9 @@ export class SkySatelliteMap extends SatelliteGroupMap {
     dispose() {
         for (const group of this.map.values()) {
             this.scene.remove(group.mesh);
-            group.mesh.geometry.dispose();
+            for (const geometry of group.slots) {
+                geometry.dispose();
+            }
             group.mesh.material.dispose();
         }
         this.map.clear();

@@ -232,7 +232,7 @@ export class SatelliteGroupMap {
                 groupData: this.JSONtoArrayBuffer(groupDb),
                 buffer: sharedTransformBuffer
             }
-        });
+        }, count);
     }
 
     async fetchEntities(entitiesUrl) {
@@ -272,9 +272,12 @@ export class SatelliteGroupMap {
             });
             const groupObj = this.map.get(groupUrl);
             groupObj.displayed = true;
-            groupObj.mesh.instanceMatrix.needsUpdate = true;
-            // (the sky view's groups are points, which have no bounding sphere of their own)
-            groupObj.mesh.computeBoundingSphere?.();
+            // (the sky view's groups are points, which send the GPU their own positions,
+            // skySatellites.js)
+            if (groupObj.mesh.isInstancedMesh) {
+                groupObj.mesh.instanceMatrix.needsUpdate = true;
+                groupObj.mesh.computeBoundingSphere();
+            }
             this.scene.add(groupObj.mesh);
             groupObj.orbitManager.showOrbits();
 

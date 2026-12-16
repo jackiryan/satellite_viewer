@@ -550,10 +550,12 @@ function animate() {
 
     if (groupMap !== undefined) {
         groupMap.setSunDirection(sunDirection);
-        // The workers work the satellites' positions out no more often than shows in this
-        // view at this speed: more often zoomed in or sped up (satelliteRate.js). The view's
-        // height in CSS pixels is taken from the drawing buffer's, which doesn't make the
-        // browser lay the page out again in the middle of a frame as clientHeight would.
+        // The satellites are carried forward from the workers' last positions to the time of
+        // the frame, and the workers work them out again no more often than it takes for that
+        // not to show in this view at this speed: more often zoomed in or sped up
+        // (satelliteRate.js). The view's height in CSS pixels is taken from the drawing
+        // buffer's, which doesn't make the browser lay the page out again in the middle of a
+        // frame as clientHeight would.
         groupMap.setUpdateRate(satelliteUpdateRate(clock.speed, controls.altitude, controls.fov,
             camera.aspect, renderer.domElement.height / drawingPixelRatio, controls.roll));
         groupMap.update(date);

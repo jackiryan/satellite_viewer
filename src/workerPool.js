@@ -13,7 +13,8 @@ export class WorkerPool {
             worker.onmessage = this.handleWorkerMessage.bind(this, i);
             this.workers.push({
                 worker: worker,
-                groups: new Set(), // Keep track of which groups this worker handles
+                // The groups this worker handles, and how many satellites each has
+                groups: new Map(),
                 busy: false
             });
         }
@@ -68,14 +69,20 @@ export class WorkerPool {
         this.broadcast({ action: 'resume', data: { id: this.resuming.id } });
     }
 
-    // Assign a group to the least busy worker
+    // The least busy worker: the one with the fewest satellites to propagate. (By groups, a
+    // small group could share a worker with Starlink, and wait on its 11,000 satellites at
+    // every update, while another worker had a few dozen.)
     getLeastBusyWorker() {
-        let minGroups = Infinity;
+        let minSatellites = Infinity;
         let selectedWorker = 0;
 
         this.workers.forEach((workerInfo, index) => {
-            if (workerInfo.groups.size < minGroups) {
-                minGroups = workerInfo.groups.size;
+            let satellites = 0;
+            for (const count of workerInfo.groups.values()) {
+                satellites += count;
+            }
+            if (satellites < minSatellites) {
+                minSatellites = satellites;
                 selectedWorker = index;
             }
         });
@@ -83,8 +90,9 @@ export class WorkerPool {
         return selectedWorker;
     }
 
-    // Send a message to the appropriate worker for a group
-    postMessage(groupUrl, message) {
+    // Send a message to the appropriate worker for a group. The first message for a group
+    // assigns it to the least busy worker, and says how many satellites it has (`satellites`).
+    postMessage(groupUrl, message, satellites = 1) {
         let workerIndex;
 
         // If this group is already assigned to a worker, use that worker
@@ -94,7 +102,7 @@ export class WorkerPool {
             // Assign to the least busy worker
             workerIndex = this.getLeastBusyWorker();
             this.workQueue.set(groupUrl, workerIndex);
-            this.workers[workerIndex].groups.add(groupUrl);
+            this.workers[workerIndex].groups.set(groupUrl, satellites);
         }
 
         this.workers[workerIndex].worker.postMessage(message);

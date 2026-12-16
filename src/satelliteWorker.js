@@ -1,7 +1,8 @@
 
 import * as satellite from 'satellite.js';
 import { simTimeAt } from './simClock.js';
-import { DEFAULT_RATE, pacedInterval } from './satelliteRate.js';
+import { DEFAULT_RATE, MIN_RATE, pacedInterval } from './satelliteRate.js';
+import { SNAPSHOT_STRIDE, SnapshotWriter } from './satelliteSnapshot.js';
 
 // global state for this thread that holds one entry for each initialized group
 // see workerInitGroup for the layout of the object at each entry
@@ -43,6 +44,8 @@ const velScale = Math.sqrt(5) * 7.91;
 // this heuristic is intended to catch that.
 const velMax = 11.2; // km/s
 
+const MINUTES_PER_DAY = 1440;
+
 
 // The simulation clock's anchor, posted by the main thread (see simClock.js). Until it
 // arrives, run in real time.
@@ -67,7 +70,7 @@ self.onmessage = function (e) {
             updateNow();
             break;
         case 'setRate':
-            rate = Math.min(Math.max(data.rate, 1), DEFAULT_RATE);
+            rate = Math.min(Math.max(data.rate, MIN_RATE), DEFAULT_RATE);
             scheduleUpdate();
             break;
         case 'pause':
@@ -119,30 +122,39 @@ function updateNow() {
     }
 }
 
+/* A group comes in one of two layouts, by what draws it:
+ *   - the globe's (satelliteGroupMap.js): `buffer` holds an instance matrix for each satellite,
+ *     which places its model and turns it to face along its orbit (writeMatrices)
+ *   - the sky view's (skySatellites.js), which comes with `control` as well: snapshots of each
+ *     satellite's position and velocity, handed over to the page through a triple buffer
+ *     (writeSnapshot, satelliteSnapshot.js) */
 function workerInitGroup(data) {
-    const { url, groupData, buffer } = data;
-    // This is not the full instance Matrix, but merely a view to the
-    // instanceMatrix.array's buffer
+    const { url, groupData, buffer, control } = data;
     const dataString = new TextDecoder().decode(groupData);
     const groupDb = JSON.parse(dataString);
-    const instanceMatrix = new Float32Array(buffer);
-    //const groupDb = await fetchEntities(url);
     const groupAttribs = Object.values(groupDb.entities);
 
-    //const names = Object.keys(groupDb.entities);
     const satRecs = groupAttribs.map((attribs) => initSatrec(attribs));
-    // If any satellites are unable to be instantiated, they will cause the
-    // instance matrix to be too large. Because of the strange random positioning code
-    // on the main thread, we will want to fill the excess area of the matrix with 0s.
-    for (let i = satRecs.length * 16; i < instanceMatrix.length; i++) {
-        instanceMatrix[i] = 0.0;
-    }
-    satelliteMap.set(url, {
+    const groupObj = {
         displayed: true,
         count: satRecs.length,
-        satrecs: satRecs,
-        matrix: instanceMatrix
-    });
+        satrecs: satRecs
+    };
+    if (control !== undefined) {
+        groupObj.snapshot = new SnapshotWriter({ data: buffer, control });
+    } else {
+        // This is not the full instance Matrix, but merely a view to the
+        // instanceMatrix.array's buffer
+        const instanceMatrix = new Float32Array(buffer);
+        // If any satellites are unable to be instantiated, they will cause the
+        // instance matrix to be too large. Because of the strange random positioning code
+        // on the main thread, we will want to fill the excess area of the matrix with 0s.
+        for (let i = satRecs.length * 16; i < instanceMatrix.length; i++) {
+            instanceMatrix[i] = 0.0;
+        }
+        groupObj.matrix = instanceMatrix;
+    }
+    satelliteMap.set(url, groupObj);
     // call update positions in a blocking way the first time around. This ensures
     // that the bounding sphere can be computed correctly on the main thread as soon
     // as the message is posted
@@ -172,83 +184,111 @@ function initSatrec(satAttribs) {
 }
 
 function updatePositions() {
-    const t = new Date(simTimeAt(clock));
+    const simMs = simTimeAt(clock);
+    // The Julian date, once for every satellite (satellite.propagate works it out again for
+    // each one, from the calendar fields of a Date)
+    const jd = satellite.jday(new Date(simMs));
     for (const groupObj of satelliteMap.values()) {
-        if (groupObj.displayed) {
-            for (let i = 0; i < groupObj.count; i++) {
-                const instanceNdx = i * 16;
-                if (groupObj.satrecs[i] === undefined) {
-                    continue;
-                }
-
-                try {
-                    const deltaPosVel = satellite.propagate(groupObj.satrecs[i], t);
-                    const deltaPosEci = deltaPosVel.position;
-                    const deltaVelEci = deltaPosVel.velocity;
-                    // a decayed satellite (satrec.error 6) comes back as { position: false, velocity: false },
-                    // which does not throw below and would fill the matrix with NaNs
-                    if (!deltaPosEci || !deltaVelEci) {
-                        throw new Error(`SGP4 propagation failed with error ${groupObj.satrecs[i].error}!`);
-                    }
-                    const velocity = [-deltaVelEci.x, -deltaVelEci.z, deltaVelEci.y];
-                    const velMag = mag(velocity);
-
-                    // check that velocity is physically possible for an earth-orbiting satellite,
-                    // written so that a NaN velocity also fails the check
-                    if (!(velMag <= velMax)) {
-                        // won't actually go to console.error, but it's still nice to include a message
-                        throw new Error('Velocity magnitude exceeds limits!');
-                    }
-
-                    const velDir = [velocity[0] / velMag, velocity[1] / velMag, velocity[2] / velMag];
-                    const xVelMag = Math.sqrt(velDir[2] * velDir[2] + velDir[0] * velDir[0]);
-                    const xVelDir = [-velDir[2] / xVelMag, 0.0, velDir[0] / xVelMag];
-                    const yVelDir = [-xVelDir[2] * velDir[1], xVelDir[2] * velDir[0] - xVelDir[0] * velDir[2], xVelDir[0] * velDir[1]];
-                    const newX = deltaPosEci.x * scaleFactor;
-                    const newY = deltaPosEci.z * scaleFactor;
-                    const newZ = -deltaPosEci.y * scaleFactor;
-                    const newScale = Math.min(maxScale, defaultScale * mag([newX, newY, newZ]) / scaleRadius);
-                    groupObj.matrix[instanceNdx + 0] = xVelDir[0] * newScale;
-                    groupObj.matrix[instanceNdx + 1] = xVelDir[1];
-                    groupObj.matrix[instanceNdx + 2] = xVelDir[2] * newScale;
-                    groupObj.matrix[instanceNdx + 4] = yVelDir[0] * newScale;
-                    groupObj.matrix[instanceNdx + 5] = yVelDir[1] * newScale;
-                    groupObj.matrix[instanceNdx + 6] = yVelDir[2] * newScale;
-                    groupObj.matrix[instanceNdx + 8] = velDir[0] * newScale;
-                    groupObj.matrix[instanceNdx + 9] = velDir[1] * newScale;
-                    groupObj.matrix[instanceNdx + 10] = velDir[2] * newScale;
-                    groupObj.matrix[instanceNdx + 12] = newX;
-                    groupObj.matrix[instanceNdx + 13] = newY;
-                    groupObj.matrix[instanceNdx + 14] = newZ;
-                } catch (error) {
-                    if (groupObj.satrecs[i] !== undefined) {
-                        console.log(`Satellite with NORAD ID ${groupObj.satrecs[i].satnum} has unknown position!`);
-                        groupObj.satrecs[i] = undefined;
-                    }
-                    groupObj.matrix[instanceNdx + 0] = 0.0;
-                    groupObj.matrix[instanceNdx + 1] = 0.0;
-                    groupObj.matrix[instanceNdx + 2] = 0.0;
-                    groupObj.matrix[instanceNdx + 4] = 0.0;
-                    groupObj.matrix[instanceNdx + 5] = 0.0;
-                    groupObj.matrix[instanceNdx + 6] = 0.0;
-                    groupObj.matrix[instanceNdx + 8] = 0.0;
-                    groupObj.matrix[instanceNdx + 9] = 0.0;
-                    groupObj.matrix[instanceNdx + 10] = 0.0;
-                    groupObj.matrix[instanceNdx + 12] = 0.0;
-                    groupObj.matrix[instanceNdx + 13] = 0.0;
-                    groupObj.matrix[instanceNdx + 14] = 0.0;
-                }
-            }
+        if (!groupObj.displayed) {
+            continue;
+        }
+        if (groupObj.snapshot !== undefined) {
+            writeSnapshot(groupObj, jd, simMs);
+        } else {
+            writeMatrices(groupObj, jd);
         }
     }
 }
 
-function mag(v) {
-    return Math.sqrt(
-        v[0] * v[0] +
-        v[1] * v[1] +
-        v[2] * v[2]
-    );
+// The satellite's position and velocity (km and km/s, TEME) at the Julian date jd, as SGP4
+// gives them, or null if it has none: it has decayed, or its elements can't be propagated or
+// describe an orbit no satellite has. One that has none is left out of the updates after this.
+function propagateAt(groupObj, i, jd) {
+    const satrec = groupObj.satrecs[i];
+    let state = null;
+    try {
+        state = satellite.sgp4(satrec, (jd - satrec.jdsatepoch) * MINUTES_PER_DAY);
+    } catch {
+        // (SGP4 reports its errors in satrec.error, but one bad satellite mustn't stop the rest)
+    }
+    // SGP4 gives no position as false, or as an array of falses; and a velocity above velMax
+    // is no satellite's (written so that a NaN velocity fails too)
+    const p = state?.position, v = state?.velocity;
+    if (p && v && v.x * v.x + v.y * v.y + v.z * v.z <= velMax * velMax) {
+        return state;
+    }
+    console.log(`Satellite with NORAD ID ${satrec.satnum} has unknown position!`);
+    groupObj.satrecs[i] = undefined;
+    return null;
+}
+
+// The globe's layout: each satellite's instance matrix, which places its model and turns it to
+// face along its orbit, scaled up the further out it is
+function writeMatrices(groupObj, jd) {
+    const m = groupObj.matrix;
+    for (let i = 0; i < groupObj.count; i++) {
+        // (zeroed when it was found to have no position)
+        if (groupObj.satrecs[i] === undefined) {
+            continue;
+        }
+        const o = i * 16;
+        const state = propagateAt(groupObj, i, jd);
+        if (state === null) {
+            m[o] = m[o + 1] = m[o + 2] = 0;
+            m[o + 4] = m[o + 5] = m[o + 6] = 0;
+            m[o + 8] = m[o + 9] = m[o + 10] = 0;
+            m[o + 12] = m[o + 13] = m[o + 14] = 0;
+            continue;
+        }
+        const p = state.position, v = state.velocity;
+        // the model's heading: the velocity reversed, in the scene's axes, as a unit vector
+        const speed = Math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        const hx = -v.x / speed, hy = -v.z / speed, hz = v.y / speed;
+        // a level axis square to it, and the axis square to both
+        const level = Math.sqrt(hz * hz + hx * hx);
+        const sx = -hz / level, sz = hx / level;
+        const ux = -sz * hy, uy = sz * hx - sx * hz, uz = sx * hy;
+        const x = p.x * scaleFactor, y = p.z * scaleFactor, z = -p.y * scaleFactor;
+        const scale = Math.min(maxScale, defaultScale * Math.sqrt(x * x + y * y + z * z) / scaleRadius);
+        m[o] = sx * scale;
+        m[o + 1] = 0;
+        m[o + 2] = sz * scale;
+        m[o + 4] = ux * scale;
+        m[o + 5] = uy * scale;
+        m[o + 6] = uz * scale;
+        m[o + 8] = hx * scale;
+        m[o + 9] = hy * scale;
+        m[o + 10] = hz * scale;
+        m[o + 12] = x;
+        m[o + 13] = y;
+        m[o + 14] = z;
+    }
+}
+
+// The sky view's layout: each satellite's position and velocity in the scene, written into the
+// worker's slot of the snapshots, which is then handed to the page with the time it is for
+function writeSnapshot(groupObj, jd, simMs) {
+    const snapshot = groupObj.snapshot;
+    const a = snapshot.array;
+    const base = snapshot.offset(0);
+    const count = Math.min(groupObj.count, snapshot.count);
+    for (let i = 0; i < count; i++) {
+        const o = base + i * SNAPSHOT_STRIDE;
+        const state = groupObj.satrecs[i] === undefined ? null : propagateAt(groupObj, i, jd);
+        if (state === null) {
+            // (every time: the slots take turns)
+            a[o] = a[o + 1] = a[o + 2] = a[o + 3] = a[o + 4] = a[o + 5] = 0;
+            continue;
+        }
+        const p = state.position, v = state.velocity;
+        a[o] = p.x * scaleFactor;
+        a[o + 1] = p.z * scaleFactor;
+        a[o + 2] = -p.y * scaleFactor;
+        a[o + 3] = v.x * scaleFactor;
+        a[o + 4] = v.z * scaleFactor;
+        a[o + 5] = -v.y * scaleFactor;
+    }
+    snapshot.publish(simMs);
 }
 
 function workerDisplayGroup(data) {
