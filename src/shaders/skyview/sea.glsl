@@ -453,8 +453,14 @@ float glintCount(float mean, float u, float v) {
  * second, each cell at its own moment. Where there are few, each cell's glints are drawn as a
  * point of light somewhere in it, spread a little over the pixels around (SEA_GLINT_WIDTH), so
  * they don't line up on the cells; where there are many, the cell is lit evenly. seed tells
- * the lights apart. */
-float seaSparkle(vec3 dir, float glints, float pixelAngle, int seed) {
+ * the lights apart.
+ *
+ * And in `peak`, the same for the brightest point of light the pixel is in, which is what sets
+ * how white it is (addHighlight): each glint is a tiny image of the Sun, as white or as gold
+ * as the Sun itself in its middle, and its spread over the pixels around is the blur of the
+ * eye or the lens, which spreads it in that color, not in a fainter, redder one. */
+float seaSparkle(vec3 dir, float glints, float pixelAngle, int seed, out float peak) {
+    peak = 1.0;
     if (glints > SEA_SPARKLE_SMOOTH) {
         return 1.0;
     }
@@ -466,14 +472,17 @@ float seaSparkle(vec3 dir, float glints, float pixelAngle, int seed) {
         ivec2 cell = ivec2(floor(at));
         float moment = sparkleHash(ivec3(cell, -1 - seed)).x;
         vec3 random = sparkleHash(ivec3(cell, seed + 2 * int(floor(seaTime * SEA_SPARKLE_RATE + moment))));
-        return glintCount(mean, random.x, random.y) / mean;
+        peak = glintCount(mean, random.x, random.y) / mean;
+        return peak;
     }
     // the glints of the four cells nearest, each a point at its own place in its cell, the
     // light of a cell's glints spread over a round spot (in cells) as wide as SEA_GLINT_WIDTH
     // pixels, whose light comes to a cell's worth in all
     float width = SEA_GLINT_WIDTH * pixelAngle / size;
+    float spot = 1.0 / (2.0 * PI * width * width * max(mean, 1e-12));
     ivec2 first = ivec2(floor(at - 0.5));
     float sum = 0.0;
+    peak = 0.0;
     for (int i = 0; i < 4; i++) {
         ivec2 cell = first + ivec2(i & 1, i >> 1);
         float moment = sparkleHash(ivec3(cell, -1 - seed)).x;
@@ -481,10 +490,13 @@ float seaSparkle(vec3 dir, float glints, float pixelAngle, int seed) {
         float count = glintCount(mean, random.x, random.y);
         if (count > 0.0) {
             vec2 off = at - (vec2(cell) + random.yz);
-            sum += count * exp(-0.5 * dot(off, off) / (width * width));
+            float share = exp(-0.5 * dot(off, off) / (width * width));
+            sum += count * share;
+            // (a point whose spread reaches this pixel at all: past three of its widths, none)
+            peak = share > 0.01 ? max(peak, count * spot) : peak;
         }
     }
-    return sum / (2.0 * PI * width * width * max(mean, 1e-12));
+    return sum * spot;
 }
 
 /* The sea's light toward the eye, as the screen shows it (after the sky's exposure), before
@@ -677,20 +689,25 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     // The glitter is added after the highlights are brought in, like the Sun's disk in the
     // sky (skyDomeFragment.glsl), so a low Sun's path keeps its color
     // (each made of the glints the pixel takes in, on the water it covers)
+    // (and how white each point of light is goes by the brightest it is: `dazzle`)
     float footprint = meters * pixelAngle * meters * pixelAngle / max(grazing, 1e-4);
     float glints;
+    float peak;
     vec3 glitter = vec3(0.0);
+    vec3 dazzle = vec3(0.0);
     if (sunlight != vec3(0.0)) {
-        glitter = sunlight * sunColor * seaGlint(dir, sunDirection, normal, up, rough, masking, slopes, footprint, glints);
-        glitter *= seaSparkle(dir, glints, pixelAngle, 0);
+        vec3 mean = sunlight * sunColor * seaGlint(dir, sunDirection, normal, up, rough, masking, slopes, footprint, glints);
+        glitter = mean * seaSparkle(dir, glints, pixelAngle, 0, peak);
+        dazzle = mean * peak;
     }
     if (moonlight > 0.0) {
         float muMoon = dot(moonDirection, up);
         if (muMoon > 0.0) {
-            glitter += moonlight * exp(-extinction(airColumnsAt(0.0, muMoon)))
-                     * seaGlint(dir, moonDirection, normal, up, rough, masking, slopes, footprint, glints)
-                     * seaSparkle(dir, glints, pixelAngle, 1);
+            vec3 mean = moonlight * exp(-extinction(airColumnsAt(0.0, muMoon)))
+                      * seaGlint(dir, moonDirection, normal, up, rough, masking, slopes, footprint, glints);
+            glitter += mean * seaSparkle(dir, glints, pixelAngle, 1, peak);
+            dazzle += mean * peak;
         }
     }
-    return addHighlight(shown, glitter * skyExposure);
+    return addHighlight(shown, glitter * skyExposure, dazzle * skyExposure);
 }

@@ -179,12 +179,15 @@ const float WHITE_LIGHT = 100.0;
 // nearing full over a few powers of ten rather than stopping flat at it. The light can go two
 // ways at once: keeping its color, the brightest channel of the sum filling the room left
 // above the color, and the rest kept in step with it; and going white, each channel filling
-// its own room. It goes the second way the whiter and the brighter it is.
+// its own room. It goes the second way the whiter and the brighter it is: or the brighter
+// `dazzle` is, where the light is the edge of something brighter, which goes as that does
+// (the glints on the sea, seaSparkle).
 // The renderer's exposure, applied after this, is taken into account.
-vec3 addHighlight(vec3 color, vec3 light) {
+vec3 addHighlight(vec3 color, vec3 light, vec3 dazzle) {
     float scale = toneMappingScale();
     vec3 shown = color * scale;
     vec3 lit = max(light, 0.0) * scale;
+    vec3 bright = max(dazzle, 0.0) * scale;
     // each channel to its own full: white
     vec3 room = max(1.0 - shown, 1e-4);
     vec3 white = shown + room * (1.0 - pow(1.0 + lit / (room * HIGHLIGHT_SPREAD), vec3(-HIGHLIGHT_SPREAD)));
@@ -195,9 +198,13 @@ vec3 addHighlight(vec3 color, vec3 light) {
     float top = max(1.0 - base, 1e-4);
     float eased = base + top * (1.0 - pow(1.0 + (peak - base) / (top * HIGHLIGHT_SPREAD), -HIGHLIGHT_SPREAD));
     vec3 kept = total * (eased / max(peak, 1e-6));
-    float whiten = max(max(lightWhiteness(lit), clamp(log(max(dot(lit, LUMA), 1.0)) / log(WHITE_LIGHT), 0.0, 1.0)),
-                       smoothstep(SKY_DAZZLE.x, SKY_DAZZLE.y, min(min(lit.r, lit.g), lit.b)));
+    float whiten = max(max(lightWhiteness(bright), clamp(log(max(dot(bright, LUMA), 1.0)) / log(WHITE_LIGHT), 0.0, 1.0)),
+                       smoothstep(SKY_DAZZLE.x, SKY_DAZZLE.y, min(min(bright.r, bright.g), bright.b)));
     return mix(kept, white, whiten) / scale;
+}
+
+vec3 addHighlight(vec3 color, vec3 light) {
+    return addHighlight(color, light, light);
 }
 
 // How much of the Sun's disk shows, 0 to 1: above the observer's skyline, and not behind the
