@@ -20,6 +20,14 @@
  * The observer is put on the sphere of the model's Earth (radius earthRadius) under the local
  * zenith, at height 0, rather than at their true place on the WGS84 ellipsoid, which is up to
  * 14 km from that sphere: the sky depends only on the height and the sun's angle from the zenith.
+ *
+ * Where the device can draw into a table of half floats (SKY_TABLE), the sky's light is worked
+ * out once a frame across the spectrum, rather than in the screen's three colors, into a table
+ * of lines of sight (skyTableFragment.glsl), and skyFromGround() reads it: in three colors, the
+ * sky of a low Sun comes out with a green band between the gold and the blue, and its horizon
+ * as orange far from the Sun as under it (spectrum.js). Without, it adds up the air for each
+ * pixel in three colors, as described below. Either way the sunlight that gets through the
+ * air is the spectrum's (sunThrough).
  */
 #include ../common/atmosphere.glsl;
 
@@ -35,8 +43,19 @@ uniform vec4 moonSphere;   // the Moon's center and radius in the scene, which c
 uniform float daylight;    // 0 draws the sky and the ground as at night, for "Hide Daylight"
 uniform float skyExposure; // the eye's adaptation, on top of the renderer's exposure (skyDome.js)
 
+uniform sampler2D sunlightTable; // the color of the sunlight that gets through the air, by its air columns (spectrum.js)
+uniform vec3 sunlightTableShape; // its scales for the two columns, and its size (SUNLIGHT_SCALE, SUNLIGHT_TABLE_SIZE)
+
 // The Sun's angular radius (radians), over which it goes behind the observer's skyline
 const float SUN_RADIUS = 0.00465;
+
+// The share of the Sun's light, in each of the screen's colors, that gets through these air
+// columns (as airColumns() measures them): worked out across the spectrum (spectrum.js), which
+// keeps the setting Sun's light golden through more air than three colors do
+vec3 sunThrough(vec2 columns) {
+    vec2 at = columns / (columns + sunlightTableShape.xy);
+    return textureLod(sunlightTable, (at * (sunlightTableShape.z - 1.0) + 0.5) / sunlightTableShape.z, 0.0).rgb;
+}
 
 // The renderer's exposure, applied after the shaders' own colors (as the screen shows them,
 // 1 being full, once multiplied by it)
@@ -69,6 +88,31 @@ float lightWhiteness(vec3 light) {
 // at or above the horizon, in radiance units (a white Lambertian surface under the overhead sun
 // is 1), with the multiple-scattering boost; and in `transmittance`, the fraction of the light
 // from beyond the atmosphere that gets through (the light of the stars and the Moon).
+#ifdef SKY_TABLE
+uniform sampler2D skyTable;   // the sky's light, without its phase functions (skyTableFragment.glsl)
+uniform vec2 skyTableSize;    // its azimuths and elevations (it is twice as wide: the haze's half after the air's)
+
+// (from the table, for the observer, whichever origin: the line of sight's elevation and its
+// azimuth from the Sun's find the light of the air molecules and of the haze along it, and
+// their phase functions for its angle from the Sun weigh the two)
+vec3 skyFromGround(vec3 origin, vec3 dir, out vec3 transmittance) {
+    transmittance = sunThrough(airColumns(origin, dir));
+    float mu = clamp(dot(dir, observerUp), 0.0, 1.0);
+    vec3 toSun = sunDirection - dot(sunDirection, observerUp) * observerUp;
+    vec3 across = dir - dot(dir, observerUp) * observerUp;
+    float cosAzimuth = dot(across, toSun) / max(length(across) * length(toSun), 1e-12);
+    vec2 at = vec2(acos(clamp(cosAzimuth, -1.0, 1.0)) / PI, sqrt(asin(mu) / (0.5 * PI)));
+    at = at * (skyTableSize - 1.0) + 0.5;
+    vec2 scale = 1.0 / vec2(2.0 * skyTableSize.x, skyTableSize.y);
+    vec3 molecules = textureLod(skyTable, at * scale, 0.0).rgb;
+    vec3 haze = textureLod(skyTable, (at + vec2(skyTableSize.x, 0.0)) * scale, 0.0).rgb;
+    float cosTheta = dot(dir, sunDirection);
+    vec3 color = (PI * rayleighPhase(cosTheta) * molecules + mieAlbedo * PI * miePhase(cosTheta) * haze)
+               * sunColor / skyExposure;
+    float luminance = dot(color, LUMA);
+    return max(mix(vec3(luminance), color, skySaturation), 0.0);
+}
+#else
 vec3 skyFromGround(vec3 origin, vec3 dir, out vec3 transmittance) {
     float cosTheta = dot(dir, sunDirection);
     vec3 scatterRayleigh = rayleighDepth / (rayleighDepth + ozoneDepth) * (PI * rayleighPhase(cosTheta));
@@ -109,11 +153,12 @@ vec3 skyFromGround(vec3 origin, vec3 dir, out vec3 transmittance) {
         prevColumns = columns;
         prevDist = dist;
     }
-    transmittance = prevT;
-    vec3 color = inscatter * sunColor * (1.0 + multipleScattering * (1.0 - transmittance));
+    vec3 color = inscatter * sunColor * (1.0 + multipleScattering * (1.0 - prevT));
+    transmittance = sunThrough(columnsToSpace);
     float luminance = dot(color, LUMA);
     return max(mix(vec3(luminance), color, skySaturation), 0.0);
 }
+#endif
 
 // The sky's highlights ease off from this share of what the screen can show (skyHighlights)
 const float HIGHLIGHT_KNEE = 0.6;
@@ -241,6 +286,6 @@ vec3 sunGlare(float fromSun) {
     if (showing <= 0.0) {
         return vec3(0.0);
     }
-    vec3 through = exp(-extinction(airColumnsAt(0.0, max(dot(sunDirection, observerUp), 0.0))));
+    vec3 through = sunThrough(airColumnsAt(0.0, max(dot(sunDirection, observerUp), 0.0)));
     return sunColor * through * (showing * GLARE_SHARE * EYE_GLARE * PI / (fromSun * fromSun + SUN_RADIUS * SUN_RADIUS));
 }

@@ -2,7 +2,9 @@
  *
  * Two spheres follow the camera. The sky (shaders/skyview/skyDomeFragment.glsl) is drawn just
  * after the stars, at the far plane: it adds the light of the air, worked out from the same
- * atmosphere model as the globe's on the satellites page, and the Sun's disk at its true size
+ * atmosphere model as the globe's on the satellites page (but across the spectrum rather than in
+ * three colors, into a table drawn each frame: spectrum.js, renderSkyTable below, and with the
+ * ozone where it is, high up), and the Sun's disk at its true size
  * (about half a degree), and lets through as much of the stars behind it as the eye would see
  * (starVisibility below). The Sun is drawn here, in the same shader as the sky, rather than as a
  * separate quad added on top: three blends after converting to sRGB, so light added by a second
@@ -41,9 +43,15 @@ import {
     SEA, WAVE_COUNT, WAVE_COUNT_MOBILE, SHAPED_WAVE_COUNT, CRESTED_WAVE_COUNT, RIPPLE_OCTAVES,
     seaWaves, waveShare, rippleShare, rippleOctaves, rippleDrift, seaTime, moonPhaseLight
 } from './sea.js';
+import {
+    SPECTRUM_SIZE, SUNLIGHT_SCALE, SUNLIGHT_TABLE_SIZE, OZONE_LAYER, airSpectra, spectrumToScreen, sunlightTable
+} from './spectrum.js';
+import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import skyDomeVertexShader from './shaders/skyview/skyDomeVertex.glsl';
 import skyDomeFragmentShader from './shaders/skyview/skyDomeFragment.glsl';
 import groundFragmentShader from './shaders/skyview/groundFragment.glsl';
+import fullscreenVertexShader from './shaders/common/fullscreenVertex.glsl';
+import skyTableFragmentShader from './shaders/skyview/skyTableFragment.glsl';
 
 // The globe's radius in the scene (earth.js), which the atmosphere model is scaled to
 const EARTH_RADIUS = 5;
@@ -63,6 +71,11 @@ const PARAMETERS = {
     ozoneDepth: [0.08, 0.07, 0.003],
     // less haze than the globe's: a clear day, so the sky away from the sun stays blue
     mieDepth: 0.02,
+    // Across the spectrum (spectrum.js): how the haze's depth falls off with the wavelength
+    // (Angstrom's exponent: under 1 for sea salt, about 1.3 for haze over land), and the ozone
+    // against 300 Dobson units, a usual column of it
+    angstrom: 0.6,
+    ozoneScale: 1,
     mieAlbedo: 0.9,
     mieAnisotropy: 0.76,
     // and the share of the haze's light that goes into a narrow lobe straight ahead, the bright
@@ -194,16 +207,52 @@ function createUniforms(parameters) {
         // on the land around them and for the Sun's glare (updateLand below)
         sunSkyline: new THREE.Uniform(0),
         // center and radius (scene units) of the Moon, which can cover the Sun
-        moonSphere: new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0))
+        moonSphere: new THREE.Uniform(new THREE.Vector4(0, 0, 0, 0)),
+        // the color of the sunlight that gets through the air, worked out across the spectrum
+        sunlightTable: new THREE.Uniform(createSunlightTable(p)),
+        sunlightTableShape: new THREE.Uniform(new THREE.Vector3(...SUNLIGHT_SCALE, SUNLIGHT_TABLE_SIZE)),
+        // and the sky's light, likewise, where it can be drawn into a table (renderSkyTable)
+        skyTable: new THREE.Uniform(null),
+        skyTableSize: new THREE.Uniform(new THREE.Vector2(SKY_TABLE_AZIMUTHS, SKY_TABLE_ELEVATIONS))
     };
 }
 
+// The table of the sunlight that gets through the air (spectrum.js), as a half-float texture
+function createSunlightTable(p) {
+    const data = sunlightTable(airSpectra(p), spectrumToScreen());
+    const half = new Uint16Array(data.length);
+    for (let i = 0; i < data.length; i++) half[i] = THREE.DataUtils.toHalfFloat(data[i]);
+    const texture = new THREE.DataTexture(half, SUNLIGHT_TABLE_SIZE, SUNLIGHT_TABLE_SIZE, THREE.RGBAFormat, THREE.HalfFloatType);
+    texture.magFilter = THREE.LinearFilter;
+    texture.minFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+    return texture;
+}
+
+// The sky's table (skyTableFragment.glsl): its azimuths from the Sun's, 0 to 180 degrees, and
+// its elevations from the horizon to the zenith, closest together at the horizon. Without the
+// phase functions, which are applied for each pixel, the sky's light changes slowly enough
+// across both for these to hold it.
+const SKY_TABLE_AZIMUTHS = 64;
+const SKY_TABLE_ELEVATIONS = 128;
+
+// Four bands of a spectrum at a time, as the shaders take it (SPECTRUM_SIZE / 4 vec4s)
+function spectrumVectors(values) {
+    return Array.from({ length: SPECTRUM_SIZE / 4 }, (_, k) => new THREE.Vector4(...Array.from(values).slice(4 * k, 4 * k + 4)));
+}
+
 export class SkyDome {
-    constructor() {
+    // renderer: the renderer the sky is drawn with, which says whether it can draw the sky's
+    // table (half floats, which all but the oldest browsers can)
+    constructor(renderer) {
         this.parameters = { ...PARAMETERS };
         // The two materials share the atmosphere's uniforms, so they always agree
         this.uniforms = createUniforms(this.parameters);
         this.daylight = true;
+        const extensions = renderer?.extensions;
+        if (extensions?.has('EXT_color_buffer_float') || extensions?.has('EXT_color_buffer_half_float')) {
+            this.createSkyTable();
+        }
         // fewer of the sea's waves on phones, and fewer steps through the sky it mirrors
         const mobile = mobileAndSafariCheck();
         const waveCount = mobile ? WAVE_COUNT_MOBILE : WAVE_COUNT;
@@ -305,7 +354,7 @@ export class SkyDome {
 
         // the longest waves raise the sea into shapes, and the ripples are a pattern, except on
         // phones and Safari (sea.glsl)
-        const air = { MIE_FORWARD_PEAK: this.parameters.mieForwardPeak };
+        const air = { MIE_FORWARD_PEAK: this.parameters.mieForwardPeak, ...(this.skyTable ? { SKY_TABLE: '' } : {}) };
         this.skyMaterial.defines = { ...air };
         this.groundMaterial.defines = {
             ...air, SEA_WAVES: waveCount, SEA_CRESTED_WAVES: CRESTED_WAVE_COUNT, SEA_SHAPED: '',
@@ -322,6 +371,50 @@ export class SkyDome {
 
     addTo(scene) {
         scene.add(this.sky, this.ground);
+    }
+
+    // The sky's table (skyTableFragment.glsl), and the pass that draws it
+    createSkyTable() {
+        const spectra = airSpectra(this.parameters);
+        const { kmToScene } = atmosphereShape(EARTH_RADIUS, this.parameters.atmosphereHeightScale);
+        const [red, green, blue] = spectrumToScreen();
+        this.skyTable = new THREE.WebGLRenderTarget(2 * SKY_TABLE_AZIMUTHS, SKY_TABLE_ELEVATIONS, {
+            type: THREE.HalfFloatType,
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            depthBuffer: false,
+            generateMipmaps: false
+        });
+        this.uniforms.skyTable.value = this.skyTable.texture;
+        this.skyTablePass = new FullScreenQuad(new THREE.ShaderMaterial({
+            name: 'SkyTableShader',
+            uniforms: {
+                ...this.uniforms,
+                rayleighSpectrum: new THREE.Uniform(spectrumVectors(spectra.rayleigh)),
+                ozoneSpectrum: new THREE.Uniform(spectrumVectors(spectra.ozone)),
+                mieSpectrum: new THREE.Uniform(spectrumVectors(spectra.mie)),
+                spectrumToRed: new THREE.Uniform(spectrumVectors(red)),
+                spectrumToGreen: new THREE.Uniform(spectrumVectors(green)),
+                spectrumToBlue: new THREE.Uniform(spectrumVectors(blue)),
+                ozoneLayer: new THREE.Uniform(new THREE.Vector2(...OZONE_LAYER.map((km) => EARTH_RADIUS + km * kmToScene)))
+            },
+            vertexShader: fullscreenVertexShader,
+            fragmentShader: skyTableFragmentShader,
+            depthTest: false,
+            depthWrite: false
+        }));
+    }
+
+    // Call every frame, after update() and before the scene is drawn: works out the sky's light
+    // into its table, where there is one and any of the air in view is sunlit
+    renderSkyTable(renderer) {
+        if (!this.skyTable || this.uniforms.sunlitAir.value < 0.5) {
+            return;
+        }
+        const target = renderer.getRenderTarget();
+        renderer.setRenderTarget(this.skyTable);
+        this.skyTablePass.render(renderer);
+        renderer.setRenderTarget(target);
     }
 
     // "Hide Daylight": take the air away, to see the stars and satellites as if it were night.

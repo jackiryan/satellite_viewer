@@ -186,7 +186,7 @@ function init() {
         releaseTerrain();
     });
 
-    skyDome = new SkyDome();
+    skyDome = new SkyDome(renderer);
     skyDome.addTo(scene);
 
     // The Moon is added to whatever is behind it, so its dark side shows the daylight sky
@@ -544,6 +544,7 @@ function animate() {
 
     updateSunAndMoon(date);
     skyDome.update(camera, observer, sunDirection, sunAltitude, renderer.toneMappingExposure);
+    skyDome.renderSkyTable(renderer);
     // the sea's waves run on the wall clock, whatever the speed of the page's
     skyDome.updateSea(frameTime / 1000, observer, sunDirection, moonInSky.direction);
     if (skybox !== undefined) {

@@ -725,7 +725,7 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
     if (moonlight > 0.0) {
         float muMoon = dot(moonDirection, up);
         if (muMoon > 0.0) {
-            vec3 mean = moonlight * exp(-extinction(airColumnsAt(0.0, muMoon)))
+            vec3 mean = moonlight * sunThrough(airColumnsAt(0.0, muMoon))
                       * seaGlint(dir, moonDirection, normal, up, rough, masking, slopes, footprint, glints);
             glitter += mean * seaSparkle(dir, glints, pixelAngle, 1, peak);
             dazzle += mean * peak;

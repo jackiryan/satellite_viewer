@@ -40,9 +40,10 @@
 #ifndef GROUND_SAMPLES
 #define GROUND_SAMPLES 2
 #endif
-// Steps along a ray up through the air, for the sky that the sea mirrors: fewer than the sky
-// itself is drawn with (SKY_SAMPLES in skyFromGround.glsl, which only the sea uses here),
-// since the mirror is ruffled and dim. skyDome.js sets fewer still on phones.
+// Steps along a ray up through the air, for the sky that the sea mirrors, where the sky isn't
+// read from its table (SKY_TABLE): fewer than the sky itself is drawn with (SKY_SAMPLES in
+// skyFromGround.glsl, which only the sea uses here), since the mirror is ruffled and dim.
+// skyDome.js sets fewer still on phones.
 #ifndef SEA_SKY_SAMPLES
 #define SEA_SKY_SAMPLES 6
 #endif
@@ -240,7 +241,7 @@ void main() {
     // it, and a little of that comes back from whatever stands in place of the sky.
     vec2 sunColumns = airColumnsAt(height, max(muSun, 0.0));
     vec3 skylight = skyIrradiance(muSun, sunColumns);
-    vec3 sunlight = muSun > 0.0 ? exp(-extinction(sunColumns)) : vec3(0.0);
+    vec3 sunlight = muSun > 0.0 ? sunThrough(sunColumns) : vec3(0.0);
     vec3 color = vec3(0.0);
     if (sea < 1.0) {
         vec3 irradiance = skylight * openSky + (1.0 - openSky) * groundAlbedo * (sunlight * muSun + skylight);
@@ -249,7 +250,7 @@ void main() {
             float lit = sunReaches(range, turns, row, muSun);
             if (lit > 0.0) {
                 // (the Sun can be a little below level and still above the horizon of high land)
-                irradiance += (muSun > 0.0 ? sunlight : exp(-extinction(airColumnsAt(height, muSun)))) * (facing * lit);
+                irradiance += (muSun > 0.0 ? sunlight : sunThrough(airColumnsAt(height, muSun))) * (facing * lit);
             }
         }
         // the land's own light, as the screen shows it
@@ -262,7 +263,7 @@ void main() {
         if (daylight > 0.5 && muSun > -SUN_RADIUS) {
             // (the light of the part of the disk still above the level sea, which has crossed
             // the air along the horizon)
-            direct = exp(-extinction(sunColumns)) * (smoothstep(-SUN_RADIUS, SUN_RADIUS, muSun) * sunReaches(range, turns, row, muSun));
+            direct = sunThrough(sunColumns) * (smoothstep(-SUN_RADIUS, SUN_RADIUS, muSun) * sunReaches(range, turns, row, muSun));
         }
         color = mix(color, seaLight(dir, vec2(east, north), seaRange, grazing, pixelAngle, up, muSun, direct, skylight), sea);
     }
@@ -292,7 +293,7 @@ void main() {
                             step(abs(fall), vec2(1e-3)));
             vec2 seg = mean * (dist - prevDist) * inverseScaleHeights;
             columns += seg;
-            vec3 T = exp(-extinction(columns));
+            vec3 T = sunThrough(columns);
 
             // (deep in the night, and with the daylight hidden, the air has no light to add:
             // see skyDome.js)
@@ -303,7 +304,7 @@ void main() {
                 vec3 total = max(segRayleigh + segMie, 1e-7);
                 vec3 scatterShare = (segRayleigh * scatterRayleigh + segMie * scatterMie) / total;
                 vec3 midpoint = origin + dir * (0.5 * (prevDist + dist));
-                inscatter += sunTransmittance(midpoint) * (transmittance - T) * scatterShare;
+                inscatter += sunThrough(airColumns(midpoint, sunDirection)) * (transmittance - T) * scatterShare;
             }
 
             transmittance = T;

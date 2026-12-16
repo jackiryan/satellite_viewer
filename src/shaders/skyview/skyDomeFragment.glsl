@@ -52,7 +52,7 @@ void main() {
         if (sunlitAir <= 0.5) {
             // (the Sun is then far below the horizon, behind the ground; this is the air's
             // dimming of it as skyFromGround() gives it, so the disk is the same either way)
-            transmittance = exp(-extinction(airColumns(origin, dir)));
+            transmittance = sunThrough(airColumns(origin, dir));
         }
         // (the disk squashed up and down by the air near the horizon: an angle up or down from
         // its middle counts for more, by 1 / sunFlattening)
