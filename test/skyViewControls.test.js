@@ -931,3 +931,137 @@ test('the field of view follows the shape of the screen until the user has zoome
     sky.frame();
     assert.equal(controls.fov, zoomed);
 });
+
+// Stands in for deviceLook.js: a phone held in a given orientation (the camera's, in the
+// local frame), from north or not
+function phone(orientation, north = true) {
+    return {
+        held: orientation.clone(),
+        north,
+        orientation(target) {
+            return this.held === null ? null : target.copy(this.held);
+        }
+    };
+}
+
+test('following the phone, the view goes over to it smoothly and then turns, rolls and tips with it', () => {
+    const sky = view({ width: 390, height: 794 });
+    const { controls } = sky;
+    const ended = [];
+    controls.addEventListener('deviceend', (event) => ended.push(event));
+    const source = phone(rollBy(levelOrientation(120, 30), 20 * DEG));
+    source.held = null;
+    controls.followDevice(source);
+    assert.ok(controls.followingDevice);
+    // nothing to follow until the first reading: the view stays where it is
+    const before = controls.orientation.clone();
+    sky.frame(10);
+    assert.ok(turned(before, controls.orientation) < 1e-9);
+
+    source.held = rollBy(levelOrientation(120, 30), 20 * DEG);
+    sky.frame();
+    // part of the way over after a frame, and smoothly: no step bigger than a few degrees
+    let previous = controls.orientation.clone();
+    let biggest = turned(before, previous);
+    for (let i = 0; i < 70; i++) {
+        sky.frame();
+        biggest = Math.max(biggest, turned(previous, controls.orientation));
+        previous = controls.orientation.clone();
+    }
+    assert.ok(biggest < 6, `${biggest} degrees in a frame`);
+    assert.ok(turned(controls.orientation, source.held) < 1e-4);
+    // the roll is the phone's: nothing levels it
+    sky.frame(120);
+    assert.ok(Math.abs(controls.roll - 20) < 1e-6, `${controls.roll}`);
+
+    // held low, below where a drag could take the view, the view goes there too
+    source.held = levelOrientation(200, -60);
+    sky.frame(60);
+    assert.ok(Math.abs(controls.altitude + 60) < 1e-3 && Math.abs(controls.azimuth - 200) < 1e-3);
+
+    // the keys don't turn it
+    sky.keyDown('ArrowLeft');
+    sky.frame(30);
+    sky.keyUp('ArrowLeft');
+    assert.ok(turned(controls.orientation, source.held) < 1e-4);
+    assert.equal(ended.length, 0);
+});
+
+test('a phone without north faces the way the view did, and a drag lines it up about the zenith', () => {
+    const sky = view({ width: 390, height: 794 });
+    const { controls, width, height } = sky;
+    controls.setView(180, 30);
+    const source = phone(levelOrientation(40, 50), false);
+    controls.followDevice(source);
+    sky.frame(120);
+    assert.ok(Math.abs(controls.azimuth - 180) < 1e-3 && Math.abs(controls.altitude - 50) < 1e-3,
+        `${controls.azimuth} ${controls.altitude}`);
+
+    // a drag across turns the sky about the zenith: the point held keeps its compass direction
+    // under the finger, the height stays the phone's, and nothing coasts on afterward
+    const start = sky.under(width / 2, height / 2);
+    drag(sky, line(width / 2, height / 2, width / 2 + 120, height / 2 + 40));
+    const under = sky.under(width / 2 + 120, height / 2 + 40);
+    assert.ok(Math.abs(between(Math.atan2(start.x, -start.z) / DEG, Math.atan2(under.x, -under.z) / DEG)) < 1e-6);
+    assert.ok(Math.abs(controls.altitude - 50) < 1e-3);
+    const turnedTo = controls.azimuth;
+    assert.ok(Math.abs(between(180, turnedTo)) > 10);
+    sky.frame(120);
+    assert.ok(Math.abs(controls.azimuth - turnedTo) < 1e-6 && Math.abs(controls.altitude - 50) < 1e-3);
+    // and it stays lined up as the phone turns
+    source.held = levelOrientation(70, 20);
+    sky.frame(120);
+    assert.ok(Math.abs(between(turnedTo + 30, controls.azimuth)) < 1e-3);
+
+    // A pinch zooms without turning the view
+    const fov = controls.fov;
+    const held = controls.orientation.clone();
+    sky.down(150, 400, 1, 'touch');
+    sky.down(250, 400, 2, 'touch');
+    sky.move(100, 400, 1, 'touch');
+    sky.move(300, 400, 2, 'touch');
+    sky.up(100, 400, 1, 'touch');
+    sky.up(300, 400, 2, 'touch');
+    assert.ok(controls.fov < fov / 1.5);
+    assert.ok(turned(held, controls.orientation) < 1e-9);
+});
+
+test('a phone that finds north goes over to it smoothly', () => {
+    const sky = view({ width: 390, height: 794 });
+    const { controls } = sky;
+    controls.setView(180, 30);
+    const source = phone(levelOrientation(40, 30), false);
+    controls.followDevice(source);
+    sky.frame(120);
+    assert.ok(Math.abs(controls.azimuth - 180) < 1e-3);
+    source.north = true;
+    let previous = controls.orientation.clone();
+    let biggest = 0;
+    for (let i = 0; i < 120; i++) {
+        sky.frame();
+        biggest = Math.max(biggest, turned(previous, controls.orientation));
+        previous = controls.orientation.clone();
+    }
+    // (turning 140 degrees in LOOK_SECONDS, eased, is up to three times 140 / 54 a frame)
+    assert.ok(biggest < 8, `${biggest} degrees in a frame`);
+    assert.ok(Math.abs(controls.azimuth - 40) < 1e-3);
+});
+
+test('turning the view to something stops following the phone, and the view is levelled', () => {
+    const sky = view({ width: 390, height: 794 });
+    const { controls, observer } = sky;
+    const ended = [];
+    controls.addEventListener('deviceend', (event) => ended.push(event));
+    controls.followDevice(phone(rollBy(levelOrientation(120, 20), 25 * DEG)));
+    sky.frame(120);
+    assert.ok(Math.abs(controls.roll - 25) < 1e-3);
+    controls.lookAt(observer.directionAt(300, 40, new THREE.Vector3()));
+    assert.equal(ended.length, 1);
+    assert.ok(!controls.followingDevice);
+    sky.frame(120);
+    assert.ok(Math.abs(controls.azimuth - 300) < 1e-3 && Math.abs(controls.altitude - 40) < 1e-3);
+    assert.ok(Math.abs(controls.roll) < 1e-6);
+    // stopping again says nothing more
+    controls.stopFollowingDevice();
+    assert.equal(ended.length, 1);
+});
