@@ -13,10 +13,10 @@ const LOWEST_TURN2 = GM_KM / (6371 + 300) ** 3;
 
 // The views the page opens with: a desktop window, a laptop, a phone upright and on its side
 // (width / height, height in CSS pixels, field of view)
-const DESKTOP = { aspect: 1440 / 850, height: 850, fov: 70 };
-const LAPTOP = { aspect: 1280 / 750, height: 750, fov: 70 };
+const DESKTOP = { aspect: 1440 / 850, height: 850, fov: 60 };
+const LAPTOP = { aspect: 1280 / 750, height: 750, fov: 60 };
 const PHONE = { aspect: 390 / 794, height: 794, fov: 80 };
-const PHONE_SIDEWAYS = { aspect: 844 / 340, height: 340, fov: 70 };
+const PHONE_SIDEWAYS = { aspect: 844 / 340, height: 340, fov: 60 };
 
 const rate = (speed, altitude, { fov, aspect, height }) => satelliteUpdateRate(speed, altitude, fov, aspect, height);
 const fastest = (altitude, { fov, aspect, height }) => fastestOnScreen(altitude, fov, aspect, height);

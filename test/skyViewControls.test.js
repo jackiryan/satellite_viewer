@@ -170,7 +170,7 @@ test('low in the sky, a drag turns the view exactly as it did when it was an azi
     let compared = 0;
     const worst = { azimuth: 0, altitude: 0, roll: 0, off: 0 };
     // a wide window, a phone upright and on its side, and the window zoomed in and out
-    for (const [width, height, fov] of [[1440, 850, 70], [390, 794, 80], [844, 340, 70], [1440, 850, 40], [1440, 850, 100]]) {
+    for (const [width, height, fov] of [[1440, 850, 60], [390, 794, 80], [844, 340, 60], [1440, 850, 40], [1440, 850, 100]]) {
         for (let n = 0; n < 150; n++) {
             const sky = view({ width, height });
             const { controls } = sky;
@@ -576,7 +576,8 @@ test('the middle of the view goes no lower than a little below the horizon', () 
 test('the arrow keys turn the view about the zenith and tip it up as far as the zenith', () => {
     const sky = view();
     const { controls } = sky;
-    controls.setView(100, 30);
+    // (a 70-degree view, which the steps below are worked out for)
+    controls.setView(100, 30, 70);
     sky.keyDown('ArrowRight');
     sky.frame(60);
     sky.keyUp('ArrowRight');
@@ -617,7 +618,7 @@ test('the arrow keys turn the view about the zenith and tip it up as far as the 
     assert.ok(Math.abs(controls.roll - 70) < 1e-6);
 
     // + and - zoom
-    controls.setView(100, 30);
+    controls.setView(100, 30, 70);
     sky.keyDown('+');
     sky.frame(60);
     sky.keyUp('+');
@@ -918,7 +919,7 @@ test('the field of view follows the shape of the screen until the user has zoome
     assert.equal(controls.fov, 80);
     camera.aspect = 844 / 340;
     sky.frame();
-    assert.equal(controls.fov, 70);
+    assert.equal(controls.fov, 60);
     camera.aspect = 390 / 794;
     sky.frame();
     assert.equal(controls.fov, 80);

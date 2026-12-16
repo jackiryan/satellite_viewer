@@ -4,7 +4,7 @@
  * site's font:
  *   - the compass points (N, NE, E, ...) along the horizon, so the viewer always knows which way
  *     they face;
- *   - the planets and the Moon, set by the page and by planetMarkers.js with setLabel().
+ *   - the planets, set by planetMarkers.js with setLabel(). (The Moon needs no name.)
  * Each label is one element, made once and kept; update() only moves it, with a transform,
  * and shows or hides it, writing to the DOM only what changed, and never reads the layout
  * (the layer's size is read in onResize()).

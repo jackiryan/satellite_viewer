@@ -136,7 +136,8 @@ function init() {
     // The camera stands at the observer. The near plane has to be close: the ISS passes about
     // 0.3 scene units overhead. The far plane takes in the Moon (about 300 units away).
     const canvas = document.querySelector('#webgl-canvas');
-    camera = new THREE.PerspectiveCamera(70, canvas.clientWidth / Math.max(1, canvas.clientHeight), 0.0005, 1000);
+    const aspect = canvas.clientWidth / Math.max(1, canvas.clientHeight);
+    camera = new THREE.PerspectiveCamera(SkyViewControls.defaultFov(aspect), aspect, 0.0005, 1000);
 
     // Without WebGL 2 there is nothing to draw with, and without cross-origin isolation (older
     // iOS, many in-app browsers) no SharedArrayBuffer for the satellites' workers: say so, in
@@ -499,12 +500,11 @@ function updateSunAndMoon(date) {
     sun.setMoon(moon.moon.position, moon.parameters.radius);
     moonOccluder.position.copy(moon.moon.position);
 
-    // The Moon as the camera sees it, for its label and for the planets that go behind it
+    // The Moon as the camera sees it, for the planets that go behind it and its light on the sea
     moonInSky.direction.subVectors(moon.moon.position, camera.position);
     const moonDistance = moonInSky.direction.length();
     moonInSky.direction.divideScalar(moonDistance);
     moonInSky.angularRadius = Math.asin(Math.min(1, moon.parameters.radius / moonDistance));
-    labels.setLabel('moon', 'Moon', moonInSky.direction, 'sky-label-planet');
 }
 
 function animate() {

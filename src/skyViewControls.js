@@ -140,8 +140,9 @@ export const MAX_FOV = 110;      // wider than this a rectilinear view stretches
 
 // Vertical field of view to start with. A phone held upright is about half as wide as it is
 // tall, so at 70 degrees it would show only ~36 degrees across; 80 shows ~42 without stretching
-// the edges much. Wider screens get 70, which shows ~110 degrees across a 16:9 window.
-const DEFAULT_FOV = 70;
+// the edges much. Wider screens get 60, which shows ~90 degrees across a 16:9 window: much of
+// the sky, without stretching what is near the sides of the window too much.
+const DEFAULT_FOV = 60;
 const DEFAULT_FOV_PORTRAIT = 80;
 const PORTRAIT_ASPECT = 0.8;     // width / height below which the screen counts as upright
 
