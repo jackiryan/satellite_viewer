@@ -686,7 +686,12 @@ vec3 seaLight(vec3 dir, vec2 heading, float range, float grazing, float pixelAng
             // (the sky is the observer's, whose zenith is a degree or two from the far water's)
             toSky = normalize(toSky + max(0.002 - dot(toSky, observerUp), 0.0) * observerUp);
             vec3 through;
+#ifdef CLOUDS
+            // (with the clouds in it: one step through each layer, blurred as the mirror is)
+            mirrored += share * faceMirror * skyShownColor(skyWithClouds(observerUp * earthRadius, toSky, 0.02, through));
+#else
             mirrored += share * faceMirror * skyShownColor(skyFromGround(observerUp * earthRadius, toSky, through));
+#endif
         }
         mirror += share * faceMirror;
         showing += share;

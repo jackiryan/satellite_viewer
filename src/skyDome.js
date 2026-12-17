@@ -46,6 +46,7 @@ import {
 import {
     SPECTRUM_SIZE, SUNLIGHT_SCALE, SUNLIGHT_TABLE_SIZE, OZONE_LAYER, airSpectra, spectrumToScreen, sunlightTable
 } from './spectrum.js';
+import { SkyClouds } from './skyClouds.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import skyDomeVertexShader from './shaders/skyview/skyDomeVertex.glsl';
 import skyDomeFragmentShader from './shaders/skyview/skyDomeFragment.glsl';
@@ -259,6 +260,9 @@ export class SkyDome {
         this.parameters = { ...PARAMETERS };
         // The two materials share the atmosphere's uniforms, so they always agree
         this.uniforms = createUniforms(this.parameters);
+        // and the clouds' (skyClouds.js, shaders/skyview/clouds.glsl): none until setClouds
+        this.clouds = new SkyClouds(EARTH_RADIUS, atmosphereShape(EARTH_RADIUS, this.parameters.atmosphereHeightScale).kmToScene);
+        Object.assign(this.uniforms, this.clouds.uniforms);
         this.daylight = true;
         const extensions = renderer?.extensions;
         if (extensions?.has('EXT_color_buffer_float') || extensions?.has('EXT_color_buffer_half_float')) {
@@ -366,7 +370,11 @@ export class SkyDome {
 
         // the longest waves raise the sea into shapes, and the ripples are a pattern, except on
         // phones and Safari (sea.glsl)
-        const air = { MIE_FORWARD_PEAK: this.parameters.mieForwardPeak, ...(this.skyTable ? { SKY_TABLE: '' } : {}) };
+        // (and the clouds, marched through in a few steps, or one on phones: a flat sheet)
+        const air = {
+            MIE_FORWARD_PEAK: this.parameters.mieForwardPeak, ...(this.skyTable ? { SKY_TABLE: '' } : {}),
+            CLOUDS: '', CLOUD_STEPS: mobile ? 1 : 4
+        };
         this.skyMaterial.defines = { ...air };
         this.groundMaterial.defines = {
             ...air, SEA_WAVES: waveCount, SEA_CRESTED_WAVES: CRESTED_WAVE_COUNT, SEA_SHAPED: '',
@@ -438,6 +446,12 @@ export class SkyDome {
         this.uniforms.daylight.value = daylight ? 1 : 0;
     }
 
+    // The clouds: low, middle and high layers, and a map of their coverage round the observer
+    // or none (skyClouds.js)
+    setClouds(layers, map = null) {
+        this.clouds.set(layers, map);
+    }
+
     // The Moon's center and radius in the scene, so its disk can hide the Sun's
     setMoon(position, radius) {
         this.uniforms.moonSphere.value.set(position.x, position.y, position.z, radius);
@@ -445,7 +459,8 @@ export class SkyDome {
 
     // Call every frame, after the camera has moved. sunDirection is a unit vector in the scene.
     // rendererExposure: the renderer's toneMappingExposure, which the sky's exposure is on top of
-    update(camera, observer, sunDirection, sunAltitude, rendererExposure) {
+    // cloudSeconds: any steady count of seconds, which the clouds drift with
+    update(camera, observer, sunDirection, sunAltitude, rendererExposure, cloudSeconds = 0) {
         this.sky.position.copy(camera.position);
         this.ground.position.copy(camera.position);
         this.uniforms.observerUp.value.copy(observer.up);
@@ -466,6 +481,7 @@ export class SkyDome {
         this.groundMaterial.uniforms.nightGround.value =
             1 + (NIGHT_GROUND - 1) * starVisibility(this.daylight ? sunAltitude : -90);
         this.uniforms.sunlitAir.value = this.daylight && sunAltitude > DARK_AIR_ALTITUDE ? 1 : 0;
+        this.clouds.update(observer, cloudSeconds);
     }
 
     // The land below the horizon, as the observer has it now, and the Sun's place round the

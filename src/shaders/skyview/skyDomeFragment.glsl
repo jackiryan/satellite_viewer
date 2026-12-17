@@ -37,22 +37,33 @@ void main() {
 
     vec3 origin = observerUp * earthRadius;
     vec3 transmittance;
-    vec3 color;
+    vec3 sky;
     if (sunlitAir > 0.5) {
-        color = skyHighlights((skyFromGround(origin, dir, transmittance) + nightSky + glare) * skyExposure);
+        sky = skyFromGround(origin, dir, transmittance) + nightSky;
     } else {
         // Deep in the night all the air the eye can see is in the Earth's shadow (skyDome.js
         // says when), and what skyFromGround() adds up, which is most of the work of a frame,
         // comes to nothing: the sky is the night's glow alone
-        color = skyHighlights((nightSky + glare) * skyExposure);
+        sky = nightSky;
+        transmittance = vec3(1.0);
     }
+    // The clouds in front of the sky (clouds.glsl), and the share of what is behind them that
+    // they let through: of the stars, of the Sun's disk and, toward the Sun, of its glare
+    float clouds = 1.0;
+#ifdef CLOUDS
+    sky = cloudsOver(origin, dir, sky, transmittance, pixelAngle, CLOUD_STEPS, clouds);
+    if (dot(glare, glare) > 0.0) {
+        glare *= cloudThrough(origin, sunDirection);
+    }
+#endif
+    vec3 color = skyHighlights((sky + glare) * skyExposure);
 
     // The Sun: a limb-darkened disk, edged over a pixel, hidden where the Moon is in front of it
     if (fromSun < 0.05) {
         if (sunlitAir <= 0.5) {
             // (the Sun is then far below the horizon, behind the ground; this is the air's
             // dimming of it as skyFromGround() gives it, so the disk is the same either way)
-            transmittance = sunThrough(airColumns(origin, dir));
+            transmittance = sunThrough(airColumns(origin, dir)) * clouds;
         }
         // (the disk squashed up and down by the air near the horizon: an angle up or down from
         // its middle counts for more, by 1 / sunFlattening)
@@ -71,7 +82,7 @@ void main() {
         // gives it as it sets, rather than turning white with the sky around it. Near white,
         // with the Sun high, it is simply added, cut off white where it passes full, as a
         // bright white blot; deep in color, with the Sun low, it keeps it (addHighlight)
-        vec3 sunLight = SUN_RADIANCE * transmittance * sunColor * skyExposure;
+        vec3 sunLight = SUN_RADIANCE * transmittance * clouds * sunColor * skyExposure;
         float whiteness = lightWhiteness(sunLight);
         vec3 sun = mix(addHighlight(color, sunLight * limb), color + sunLight * limb, whiteness);
         // and the disk is brighter than the sky around it, even where the sky is near full and
@@ -87,7 +98,7 @@ void main() {
 
     // the alpha is the share of the starlight already drawn that is kept; the blending leaves it
     // out of the canvas's own alpha, which stays 1 (skyDome.js)
-    gl_FragColor = vec4(color, starVisibility);
+    gl_FragColor = vec4(color, starVisibility * clouds);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
     gl_FragColor.rgb = ditherOutput(gl_FragColor.rgb);

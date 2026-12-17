@@ -72,12 +72,14 @@ class NoOrbits {
 }
 
 export class SkySatelliteMap extends SatelliteGroupMap {
-    constructor(scene, layer, clock, observer) {
+    // clouds: the sky's clouds (skyClouds.js), which hide the satellites behind them, or none
+    constructor(scene, layer, clock, observer, clouds = null) {
         // Each group is drawn as points (initGroup), so the parent's satellite geometry is
         // never used
         super(scene, null, layer, clock);
         this.clock = clock;
         this.observer = observer;
+        this.clouds = clouds;
 
         // Shared by every group's material and the selection rings', so each is set once a
         // frame (the sky dome's materials share theirs the same way, skyDome.js)
@@ -193,6 +195,9 @@ export class SkySatelliteMap extends SatelliteGroupMap {
             depthTest: false,
             depthWrite: false
         });
+        if (this.clouds) {
+            this.clouds.hide(material);
+        }
 
         const points = new THREE.Points(slots[snapshot.slot], material);
         points.name = groupUrl;

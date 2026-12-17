@@ -50,6 +50,10 @@ const float RING_MARGIN = 10.0;
 // for a moment as it leaves or enters the shadow; it stays faintly visible so it can be found
 const float SHADOWED = 0.15;
 
+#ifdef CLOUDS
+#include ./cloudField.glsl;
+#endif
+
 void dropVertex() {
     // outside the clip volume, so the point is not drawn at all
     gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
@@ -96,6 +100,10 @@ void main() {
     float offAxis = length(satellite - along * uSunDirection);
     float lit = along > 0.0 ? 1.0 : smoothstep(uEarthRadius, uEarthRadius + 0.02, offAxis);
     vBrightness = mix(SHADOWED, 1.0, lit);
+#ifdef CLOUDS
+    // and hidden behind the clouds, as far as they hide it (cloudField.glsl)
+    vBrightness *= cloudThrough(cloudOrigin, normalize(toSatellite));
+#endif
 
     float rangeKm = length(toSatellite) * uKmPerUnit;
     float t = clamp(log(rangeKm / NEAR_RANGE) / log(FAR_RANGE / NEAR_RANGE), 0.0, 1.0);

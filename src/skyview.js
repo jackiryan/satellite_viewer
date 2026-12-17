@@ -57,6 +57,8 @@ import { ViewSwitch } from './viewSwitch.js';
 import { isMobile } from './device.js';
 import { DeviceLook } from './deviceLook.js';
 import { magneticDeclination } from './magneticDeclination.js';
+import { cloudsFromAddress } from './skyClouds.js';
+import cloudFieldShader from './shaders/skyview/cloudField.glsl';
 // The star sphere's own vertex shader looks up the stars in model space, so the sphere can be
 // turned to the observer's sky (the satellites page's shader looks them up in world space)
 import starsVertexShader from './shaders/skybox/skyVertex.glsl';
@@ -188,6 +190,12 @@ function init() {
 
     skyDome = new SkyDome(renderer);
     skyDome.addTo(scene);
+    // Clouds, for now only when the address asks for a sky by name (?clouds=cumulus: see
+    // CLOUD_PRESETS in skyClouds.js), until they come from the weather data
+    const clouds = cloudsFromAddress(window.location.search);
+    if (clouds) {
+        skyDome.setClouds(clouds.layers, clouds.map);
+    }
 
     // The Moon is added to whatever is behind it, so its dark side shows the daylight sky
     // instead of a black hole in it. A black disk drawn before the sky hides the stars behind it.
@@ -221,6 +229,11 @@ function init() {
     });
     labels.onResize();
     planets = new PlanetMarkers({ scene, labels });
+    // hidden behind the clouds, as are the Moon and the satellites (spike 5 of the live clouds
+    // plan: the clouds are drawn in the sky's shader, and what is drawn over the sky is dimmed
+    // by the share of its light the clouds let through)
+    skyDome.clouds.hide(planets.material);
+    skyDome.clouds.hideMoon(moon.moonMaterial, cloudFieldShader);
 
     // The land around the observer, for their horizon: asked for once the sky is up (below),
     // and each time they move
@@ -373,7 +386,7 @@ function describeTerrain(terrain) {
 }
 
 async function initSatellites() {
-    groupMap = new SkySatelliteMap(scene, interactiveLayer, clock, observer);
+    groupMap = new SkySatelliteMap(scene, interactiveLayer, clock, observer, skyDome.clouds);
     groupMap.setPixelRatio(drawingPixelRatio);
 
     // Show and hide groups as the Satellites menu asks
@@ -543,7 +556,8 @@ function animate() {
     }
 
     updateSunAndMoon(date);
-    skyDome.update(camera, observer, sunDirection, sunAltitude, renderer.toneMappingExposure);
+    // (the clouds drift with the page's clock, as the weather would)
+    skyDome.update(camera, observer, sunDirection, sunAltitude, renderer.toneMappingExposure, date.getTime() / 1000);
     skyDome.renderSkyTable(renderer);
     // the sea's waves run on the wall clock, whatever the speed of the page's
     skyDome.updateSea(frameTime / 1000, observer, sunDirection, moonInSky.direction);
