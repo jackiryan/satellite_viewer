@@ -12,7 +12,6 @@
 import * as THREE from 'three';
 import skyVertexShader from './shaders/skybox/skyVertex.glsl';
 import skyFragmentShader from './shaders/skybox/skyFragment.glsl';
-import { saturation } from 'three/tsl';
 
 export class Sky extends THREE.Mesh {
     constructor() {
@@ -58,7 +57,9 @@ export class Sky extends THREE.Mesh {
                     textures[i].type = THREE.HalfFloatType;
                 }
                 if (i === 0 || i === 1) {
-                    // 8- or 16-bit datapacks should not mipmap
+                    // 8- or 16-bit datapacks should not mipmap (three.js makes mipmaps
+                    // whatever the filter)
+                    textures[i].generateMipmaps = false;
                     textures[i].minFilter = THREE.LinearFilter;
                     textures[i].magFilter = THREE.LinearFilter;
                 } else {

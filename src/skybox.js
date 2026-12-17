@@ -50,6 +50,8 @@ export class Sky extends THREE.Mesh {
             // this will become less tedious when moving to a single starmap texture
             // 16-bit datapack texture
             textures[0].type = THREE.HalfFloatType;
+            // datapacks should not mipmap (three.js makes mipmaps whatever the filter)
+            textures[0].generateMipmaps = false;
             textures[0].minFilter = THREE.LinearFilter;
             textures[0].magFilter = THREE.LinearFilter;
             textures[0].needsUpdate = true;

@@ -1,6 +1,5 @@
 /* landing.js - main JavaScript source for the index.html of my personal website */
 import * as THREE from 'three';
-import { Timer } from 'three/addons/misc/Timer.js';
 import { initSky } from './skybox.js';
 import { initEarth } from './earth.js';
 import { renderPixelRatio } from './device.js';
@@ -26,7 +25,9 @@ const renderParameters = {
 
 // mutable that is used for adjusting simulation speed
 let elapsedTime = 0;
-const renderTimer = new Timer();
+const renderTimer = new THREE.Timer();
+// no time passes while the page is hidden, so the globe doesn't leap ahead when it comes back
+renderTimer.connect(document);
 const sceneBoundingBox = new THREE.Box3(
     new THREE.Vector3(-0.5 * earthRadius, -10, -5),
     new THREE.Vector3(100 + 0.5 * earthRadius, 10, 5)
