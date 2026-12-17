@@ -39,8 +39,10 @@ const float CLOUD_STEP_BLUR = 0.6;
 // The most steps through a layer (more than CLOUD_STEPS where the line of sight through it is
 // long)
 #define CLOUD_MAX_STEPS (CLOUD_STEPS * 12)
-// Steps to each cloud a line of sight passes (to a feature's width, cloudShape.x)
-const float CLOUD_STEPS_PER_CLOUD = 6.0;
+// Steps to each cloud a line of sight passes (to a feature's width, cloudShape.x): heaped
+// cloud needs them to find its faces, a layered one's light changes slowly through it
+const float CLOUD_STEPS_PER_CLOUD = 4.0;
+const float CLOUD_STEPS_PER_SHEET = 1.0;
 
 // A small number that changes from pixel to pixel, to start the steps at, so that the steps
 // through a layer don't show as bands (white noise: a pattern would show as hatching)
@@ -163,7 +165,8 @@ vec3 cloudsOver(vec3 origin, vec3 dir, vec3 sky, vec3 skyThrough, float pixelAng
         float shade = cloudShadeAbove(i, 1.0);
         // (more steps where the line of sight is long through the layer, as toward the horizon,
         // CLOUD_STEPS_PER_CLOUD to each cloud it passes, up to CLOUD_MAX_STEPS)
-        int count = steps > 1 ? clamp(int((t1 - t0) * cloudKm * CLOUD_STEPS_PER_CLOUD / shape.x), steps, CLOUD_MAX_STEPS) : 1;
+        float perCloud = shell.w >= 0.5 ? CLOUD_STEPS_PER_CLOUD : CLOUD_STEPS_PER_SHEET;
+        int count = steps > 1 ? clamp(int((t1 - t0) * cloudKm * perCloud / shape.x), steps, CLOUD_MAX_STEPS) : 1;
         float stride = (t1 - t0) / float(count);
 
         vec3 light = vec3(0.0);
