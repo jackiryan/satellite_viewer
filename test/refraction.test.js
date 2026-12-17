@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { refraction, apparentAltitude, flattening } from '../src/refraction.js';
+import * as THREE from 'three';
+import { refraction, apparentAltitude, flattening, seenDirection } from '../src/refraction.js';
 
 const MINUTE = 1 / 60;
 
@@ -54,4 +55,34 @@ test('the low Sun is squashed into an oval, and is round higher up', () => {
     for (let h = -6; h <= 90; h += 0.5) {
         assert.ok(flattening(h) > 0 && flattening(h) <= 1, `at ${h}`);
     }
+});
+
+test('a direction is turned straight up by the lift, and keeps its azimuth', () => {
+    // a zenith that isn't along an axis, and a direction 20 degrees round from north
+    const up = new THREE.Vector3(1, 2, 2).normalize();
+    const north = new THREE.Vector3(0, 1, -1).normalize();
+    const east = new THREE.Vector3().crossVectors(north, up);
+    const DEG = Math.PI / 180;
+    const along = (azimuth, altitude) => new THREE.Vector3()
+        .addScaledVector(north, Math.cos(altitude * DEG) * Math.cos(azimuth * DEG))
+        .addScaledVector(east, Math.cos(altitude * DEG) * Math.sin(azimuth * DEG))
+        .addScaledVector(up, Math.sin(altitude * DEG));
+    for (const altitude of [-4, -2, -1, 0, 0.5, 3, 10, 45]) {
+        const truly = along(20, altitude);
+        const seen = new THREE.Vector3();
+        const returned = seenDirection(truly, up, seen);
+        assert.ok(Math.abs(returned - altitude) < 1e-9, `${returned} for ${altitude}`);
+        assert.ok(Math.abs(seen.length() - 1) < 1e-12);
+        const seenAltitude = Math.asin(seen.dot(up)) / DEG;
+        assert.ok(Math.abs(seenAltitude - apparentAltitude(altitude)) < 1e-9, `at ${altitude}`);
+        const azimuth = Math.atan2(seen.dot(east), seen.dot(north)) / DEG;
+        assert.ok(Math.abs(azimuth - 20) < 1e-9, `azimuth ${azimuth} at ${altitude}`);
+        // and it can be turned where it is
+        seenDirection(truly, up, truly);
+        assert.ok(truly.distanceTo(seen) < 1e-12);
+    }
+    // straight up there is nothing to lift
+    const zenith = up.clone();
+    assert.equal(seenDirection(zenith, up, zenith), 90);
+    assert.ok(zenith.distanceTo(up) < 1e-12);
 });

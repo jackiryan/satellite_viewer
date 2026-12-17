@@ -37,21 +37,24 @@ const TABLE_HEIGHT = 16;
 //   top                  radius of the top of the atmosphere
 //   inverseScaleHeights  1 / scale height of the Rayleigh and Mie profiles
 //   kmToScene            scene units per km of height (stretched by heightScale)
-export function atmosphereShape(radius, heightScale) {
+// mieScaleHeight (km) is the haze's, MIE_SCALE_HEIGHT_KM unless given: the sky view's is the
+// haze over the sea, which lies lower (skyDome.js).
+export function atmosphereShape(radius, heightScale, mieScaleHeight = MIE_SCALE_HEIGHT_KM) {
     const kmToScene = radius / EARTH_RADIUS_KM * heightScale;
     return {
         kmToScene,
         top: radius + ATMOSPHERE_TOP_KM * kmToScene,
         inverseScaleHeights: new THREE.Vector2(
             1 / (RAYLEIGH_SCALE_HEIGHT_KM * kmToScene),
-            1 / (MIE_SCALE_HEIGHT_KM * kmToScene))
+            1 / (mieScaleHeight * kmToScene))
     };
 }
 
-// The table for a globe of the given radius and atmosphereHeightScale, as a half-float RG texture
-// (red: Rayleigh profile, green: Mie). It takes a few milliseconds.
-export function createAirColumnTable(radius, heightScale) {
-    const { top, inverseScaleHeights } = atmosphereShape(radius, heightScale);
+// The table for a globe of the given radius and atmosphereHeightScale (and the haze's scale
+// height, as atmosphereShape takes it), as a half-float RG texture (red: Rayleigh profile,
+// green: Mie). It takes a few milliseconds.
+export function createAirColumnTable(radius, heightScale, mieScaleHeight = MIE_SCALE_HEIGHT_KM) {
+    const { top, inverseScaleHeights } = atmosphereShape(radius, heightScale, mieScaleHeight);
     const scaleHeights = [1 / inverseScaleHeights.x, 1 / inverseScaleHeights.y];
     const [nodes, weights] = gaussLegendre(32);
     const data = new Uint16Array(TABLE_WIDTH * TABLE_HEIGHT * 2);

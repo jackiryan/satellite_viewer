@@ -36,10 +36,19 @@ export const SEA = {
     // drifting downwind rather than waves: a few short waves with straight crests show as
     // lines crossing in a net.
     longestRipple: 2,
-    // How rough the sea is: the mean square slope of all the waves together. 0.01 is nearly
-    // calm, with a clear mirror of the sky and a tight, bright sun path; 0.03 a fresh breeze;
-    // 0.06 a rough sea, dark toward the horizon, its glitter spread wide.
-    roughness: 0.022,
+    // and the pattern goes on past the shortest wave, down to this length (m): the finest
+    // texture at the observer's feet, where a centimeter of water is a few pixels on the
+    // screen. It takes its roughness from `ripples` below, its share of the octaves from the
+    // shortest wave to the shortest ripples of all (rippleShare).
+    shortestRipple: 0.03,
+    // How rough the sea is: the mean square slope of all the waves together, which with
+    // `ripples` below is the whole sea's. Cox and Munk (1954), from the Sun's glitter, found
+    // the whole sea's to be about 0.003 + 0.00512 times the wind's speed (m/s): 0.026 in a
+    // gentle breeze (4.5 m/s), as here. With the ripples as they are, 0.004 is a light breeze
+    // (2 m/s), with a clear mirror of the sky and a tight, bright sun path; 0.025 a moderate
+    // breeze (6 m/s); 0.055 a strong breeze (12 m/s), dark toward the horizon, its glitter
+    // spread wide.
+    roughness: 0.017,
     // The way the waves travel toward (degrees from north through east), and how far either
     // side of it (degrees) the shortest of them stray. The longest keep within a fifth of that
     // of it. A wider spread makes a choppier, less regular sea; a narrow one, long straight
@@ -49,10 +58,15 @@ export const SEA = {
     // How fast the waves move, against real waves of their length: 1 is true to life, 0.5
     // half speed, 0 a still sea.
     speed: 1,
-    // The mean square slope of the ripples too small to draw. This is the width of the
-    // glitter: smaller, and each wave face flashes a sharper, brighter glint of the Sun;
-    // larger, and the sun path is a broad soft sheen.
-    ripples: 0.004,
+    // The mean square slope of the ripples shorter than the shortest wave, down to capillary
+    // ripples a few millimeters long. They are steep: where oil had smoothed them away, Cox
+    // and Munk found the sea's slopes a good deal gentler, the waves shorter than about 30 cm
+    // carrying some 0.011 of a gentle breeze's 0.026 (and more of a stronger wind's). Where
+    // the ripples are drawn as a pattern, its share of them is drawn (down to shortestRipple);
+    // the rest, too small to draw, are how far the glints spread about each wave face:
+    // smaller, and each face flashes a sharper, brighter glint of the Sun; larger, and the
+    // sun path is a broad, soft, sparkling sheen.
+    ripples: 0.009,
     // The color of the water: the share of the daylight falling on the sea that comes back
     // up out of it, in red, green and blue. More green makes tropical shallows, less of
     // everything a dark northern sea. It shows most looking steeply down; toward the horizon
@@ -62,10 +76,11 @@ export const SEA = {
     // share of the sunlight, where the waves are drawn as shapes (not on phones and Safari):
     // the glow of green-blue in a crest seen against the Sun. 0 turns it off.
     crestColor: [0.003, 0.03, 0.026],
-    // How bright the full Moon's path on the water is: the full Moon's light against the
-    // Sun's. (The true figure is about 0.0000025. The night's exposure is fixed, so this is
-    // set by eye, like the glow of the night sky in skyDome.js.)
-    moonlight: 0.000012
+    // How bright the full Moon's path on the water, and its light on the land, are: the full
+    // Moon's light against the Sun's. (The true figure is about 0.0000025. The night's
+    // exposure is fixed, so this is set by eye, like the glow of the night sky in skyDome.js:
+    // to an eye adapted to the dark, the full Moon's path is the brightest thing on the sea.)
+    moonlight: 0.00004
 };
 
 // The waves repeat after this long (s)
@@ -78,8 +93,8 @@ export const WAVE_LOOP = 600;
 export const WAVE_COUNT = 16;
 export const WAVE_COUNT_MOBILE = 12;
 // How many octaves of the ripples' pattern the shader adds up, where it draws them (all but
-// phones and Safari): from the longest ripple to the shortest wave
-export const RIPPLE_OCTAVES = 4;
+// phones and Safari): from the longest ripple to the shortest
+export const RIPPLE_OCTAVES = 7;
 // How many of those, the longest, raise the sea into shapes, where the waves are drawn as
 // shapes (all but phones and Safari): the rest are a few centimeters high at most
 export const SHAPED_WAVE_COUNT = 8;
@@ -91,15 +106,25 @@ export const CRESTED_WAVE_COUNT = 8;
 // The acceleration of gravity (m/s2), which sets how fast waves run
 const GRAVITY = 9.81;
 
+// The shortest ripples on the sea (m): capillary waves a few millimeters long, shorter than
+// which the water's viscosity damps them out. SEA.ripples is spread over the octaves from the
+// shortest wave down to these, as SEA.roughness is over the waves.
+export const SHORTEST_CAPILLARY = 0.005;
+
 // The mean square slope of a wave whose height is exp(sin(x) - 1), over a whole wave: the
 // mean of (exp(sin(x) - 1) cos(x))^2, which is I1(2) / (2 e^2), I1 being the modified Bessel
 // function. (A sine's is 1/2.) The shader has the same number.
 export const CREST_SLOPE = 0.10763;
 
-// The ripples' pattern (rippleNoise in shaders/skyview/sea.glsl): its mean square slope, for
-// cells 1 long, and how many of its cells long its slopes mostly are. The pattern repeats
-// after RIPPLE_PERIOD cells, which its drift is taken within.
-export const RIPPLE_SLOPE = 0.5201;
+// The ripples' pattern (rippleSlope in shaders/skyview/sea.glsl): a smooth random pattern
+// folded down into sharp crests between broad troughs, rounded to within RIPPLE_ROUNDING,
+// and drawn RIPPLE_STRETCH times longer across the wind than along it, so its crests run
+// across the wind; its mean square slope, for cells 1 long; and how many of its cells long
+// its slopes mostly are, along the wind. The pattern repeats after RIPPLE_PERIOD cells, which
+// its drift is taken within.
+export const RIPPLE_STRETCH = 1.6;
+export const RIPPLE_ROUNDING = 0.02;
+export const RIPPLE_SLOPE = 0.0794;
 export const RIPPLE_CELLS = 1.67;
 export const RIPPLE_PERIOD = 1024;
 const GOLDEN = (Math.sqrt(5) - 1) / 2;
@@ -165,6 +190,14 @@ export function waveShare({ longestWave = SEA.longestWave, longestRipple = SEA.l
     return Math.log(longestWave / longestRipple) / Math.log(longestWave / shortestWave);
 }
 
+// The share of the roughness of the ripples shorter than the shortest wave (SEA.ripples) that
+// the ripples' pattern draws, where it is drawn: the share of the octaves from the shortest
+// wave to the shortest capillary ripple that it covers (down to shortestRipple). The rest is
+// left to the shader as the roughness of the ripples too small to draw.
+export function rippleShare({ shortestWave = SEA.shortestWave, shortestRipple = SEA.shortestRipple } = {}) {
+    return Math.log(shortestWave / Math.min(shortestRipple, shortestWave)) / Math.log(shortestWave / SHORTEST_CAPILLARY);
+}
+
 /* The octaves of the ripples' pattern, as the shader takes them: `count` of them, four numbers
  * each, longest first,
  *     [east, north, drift, height]
@@ -173,17 +206,24 @@ export function waveShare({ longestWave = SEA.longestWave, longestRipple = SEA.l
  *     as long as its slopes mostly are; the shader is handed how far it has drifted instead
  *     (rippleDrift)
  * height: of the pattern (m), which sets how steep it is
- * Their lengths are spread evenly over the octaves from the longest ripple to the shortest
- * wave, and they share the ripples' roughness evenly. */
+ * Their lengths are spread evenly over the octaves from the longest ripple to the shortest.
+ * Those as long as the shortest wave or longer share the waves' roughness left to them
+ * (`roughness`) evenly, and those shorter share their part of the ripples' (`ripples`). */
 export function rippleOctaves(count, {
-    longestRipple = SEA.longestRipple, shortestWave = SEA.shortestWave,
-    roughness = SEA.roughness * (1 - waveShare()), heading = SEA.heading,
-    speed = SEA.speed
+    longestRipple = SEA.longestRipple, shortestRipple = SEA.shortestRipple,
+    shortestWave = SEA.shortestWave, roughness = SEA.roughness * (1 - waveShare()),
+    ripples = SEA.ripples * rippleShare(), heading = SEA.heading, speed = SEA.speed
 } = {}) {
     const octaves = new Float32Array(count * 4);
+    const lengthOf = (i) => longestRipple * (shortestRipple / longestRipple) ** (count > 1 ? i / (count - 1) : 0);
+    let waveLike = 0;
     for (let i = 0; i < count; i++) {
-        const length = longestRipple * (shortestWave / longestRipple) ** (count > 1 ? i / (count - 1) : 0);
+        if (lengthOf(i) >= shortestWave * (1 - 1e-9)) waveLike++;
+    }
+    for (let i = 0; i < count; i++) {
+        const length = lengthOf(i);
         const cells = RIPPLE_CELLS / length;
+        const share = i < waveLike ? roughness / waveLike : ripples / (count - waveLike);
         // drifting downwind, give or take up to 45°. The pattern is built on a square grid,
         // which leaves it a little stronger along the grid's two axes; where the line of sight
         // runs along one, far off, that shows as streaks toward the horizon. So the octaves'
@@ -196,7 +236,7 @@ export function rippleOctaves(count, {
         octaves[i * 4 + 1] = cells * Math.cos(direction);
         octaves[i * 4 + 2] = drift;
         // its mean square slope is RIPPLE_SLOPE * (height * cells)^2
-        octaves[i * 4 + 3] = Math.sqrt(roughness / (count * RIPPLE_SLOPE)) / cells;
+        octaves[i * 4 + 3] = Math.sqrt(share / RIPPLE_SLOPE) / cells;
     }
     return octaves;
 }
