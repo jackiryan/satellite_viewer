@@ -234,6 +234,22 @@ Sea ice textures are far cheaper: two GeoTIFFs of a few hundred kB, decoded in t
 
 **Failure handling.** For levels up to 3 (at most 64 tiles), every tile is downloaded and checked before the response starts, so any GIBS failure becomes a proper `502`. Larger levels stream tile rows as the texture is written, so a tile that still fails after retries cuts the PNG short. A cut-short PNG can't be told apart from a complete one, so that first response is sent with `Cache-Control: no-store`, and nothing is stored: the R2 upload is aborted.
 
+## Sky weather test (experimental)
+
+`/sky-weather-test` builds one time step of the weather around one observer, to measure what that costs inside a Worker before anything is built on it. It is off unless `SKY_WEATHER_TEST` is `"1"` (it is not set in `wrangler.jsonc`), and it stores nothing.
+
+```bash
+npx wrangler dev --var SKY_WEATHER_TEST:1
+curl "http://localhost:8787/sky-weather-test?lat=47.61&lon=-122.33"            # JSON report
+curl "http://localhost:8787/sky-weather-test?lat=47.61&lon=-122.33&format=png"  # fine grid as a picture
+```
+
+Parameters: `lat`, `lon`, `time` (ISO 8601, default now), `radius` (km, default 400), `sources` (`goes,gfs`), `format` (`json`, `png` or `bin` for the packed frame).
+
+For a place GOES-18 or GOES-19 sees within 72° of view zenith, it reads the nearest full-disk scan's cloud-top height (ACHA), cloud fraction (CCL, hourly), optical depth (COD), phase (ACTP) and aerosol optical depth (AOD) from NOAA's buckets on AWS, a few chunks of each file by HTTP range requests, and corrects the cloud positions for parallax. From the nearest GFS 0.25° forecast it reads 31 cloud fields (cloud cover on 21 pressure levels, low/middle/high/total cloud, and layer bases and tops), cropped to the window. The readers are in `src/skyweather/`: a dependency-free HDF5 reader for the netCDF-4 files (`hdf5.js`) and a GRIB2 decoder (`grib2.js`), both checked against h5py and ecCodes.
+
+`bench/sky-weather.mjs` runs the same build in Node and reports wall time, CPU time, memory and bytes read per stage (`node --expose-gc bench/sky-weather.mjs --lat 47.61 --lon -122.33`). Inside a deployed Worker the clock only moves on I/O, so CPU time there comes from the Workers dashboard or `wrangler tail`.
+
 ## Tests
 
 ```bash
@@ -241,6 +257,8 @@ npm test
 ```
 
 This covers the PNG decoder and encoder, the colormap → reflectance mapping, the tile geometry (including where tiles land and the antimeridian blend), retries and errors, the Worker's validation, R2 storage, date fallback, hourly job and CORS. GIBS and R2 are faked.
+
+For the sky weather test it covers the HDF5 reader and GRIB2 decoder against small files written by h5py and ecCodes (`test/fixtures/make_skyweather_fixtures.py`), the GOES geometry and the route's switch and validation.
 
 For sea ice it covers the GeoTIFF reader (every layout and compression above, against GeoTIFFs written by an independent writer in `test/tiff-helpers.js`), the projection against reference points from PROJ, the flag handling and filling, that ice lands at its own latitude and longitude in both hemispheres, date fallback, failures, stale textures and the hourly job. NSIDC is faked.
 
