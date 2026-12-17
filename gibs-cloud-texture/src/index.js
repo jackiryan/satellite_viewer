@@ -40,6 +40,7 @@ import { prewarm, prewarmSeaIce } from './prewarm.js';
 import { SEA_ICE_PRODUCT, createSeaIceTexture, resolveSeaIceDate } from './seaice.js';
 import { seaIceKey, seaIceMetadata, seaIcePrefix, storeStream, textureKey, textureMetadata } from './store.js';
 import { OUTPUT_SIZES, PRODUCTS, createTexture } from './texture.js';
+import { SKY_WEATHER_TEST_PATH, handleSkyWeatherTest } from './skyweather/route.js';
 
 const TEXTURE_PATH = '/global-texture';
 const SEA_ICE_PATH = '/sea-ice-texture';
@@ -496,7 +497,7 @@ async function handleSeaIce({ url, env, ctx, config, cors }) {
 
 /* ------------------------------------------------------------------------------ worker */
 
-const HANDLERS = { [TEXTURE_PATH]: handleClouds, [SEA_ICE_PATH]: handleSeaIce };
+const HANDLERS = { [TEXTURE_PATH]: handleClouds, [SEA_ICE_PATH]: handleSeaIce, [SKY_WEATHER_TEST_PATH]: handleSkyWeatherTest };
 
 export default {
     async fetch(request, env, ctx) {
