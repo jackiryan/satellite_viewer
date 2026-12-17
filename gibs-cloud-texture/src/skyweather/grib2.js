@@ -65,9 +65,10 @@ class Bits {
  * `crop(grid)`, if given, returns { row0, row1, col0, col1 } (inclusive; columns may run past
  * either edge and wrap around, for global grids), and only those points are returned, row by
  * row. The full field is never stored as floats then, which keeps a 0.25° field's cost in
- * memory to the shared integer scratch buffer.
+ * memory to the integer scratch buffer. Pass `scratch` (from grib2Scratch()) to reuse one buffer
+ * across the messages of a step.
  */
-export function decodeGrib2(bytes, { crop } = {}) {
+export function decodeGrib2(bytes, { crop, scratch = grib2Scratch() } = {}) {
     if (String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) !== 'GRIB') throw new Grib2Error('no GRIB header');
     if (bytes[7] !== 2) throw new Grib2Error(`GRIB edition ${bytes[7]}`);
     const discipline = bytes[6];
@@ -91,7 +92,7 @@ export function decodeGrib2(bytes, { crop } = {}) {
             else if (indicator !== 255) throw new Grib2Error(`bitmap indicator ${indicator} is not supported`);
         } else if (number === 7) {
             out.window = crop ? crop(out.grid) : { row0: 0, row1: out.grid.nj - 1, col0: 0, col1: out.grid.ni - 1 };
-            out.values = unpack(s.subarray(5), rep, bitmap, out.grid, out.window);
+            out.values = unpack(s.subarray(5), rep, bitmap, out.grid, out.window, scratch);
         }
         p += length;
     }
@@ -148,16 +149,21 @@ function parseRepresentation(s) {
     return rep;
 }
 
-// Integer scratch space shared by every decode (decodes are synchronous, so never overlap)
-let scratch = new Float64Array(0);
-let missingScratch = new Uint8Array(0);
-function scratchInts(n) {
-    if (scratch.length < n) scratch = new Float64Array(n);
-    return scratch;
+/**
+ * Integer scratch space for decodeGrib2, grown to the largest message decoded with it. Decodes
+ * are synchronous, so the messages of one step can share it; it is freed along with the step.
+ */
+export function grib2Scratch() {
+    return { ints: new Float64Array(0), missing: new Uint8Array(0) };
 }
 
-function unpack(data, rep, bitmap, grid, win) {
-    const ints = rep.template === 0 ? unpackSimple(data, rep) : unpackComplex(data, rep);
+function scratchInts(scratch, n) {
+    if (scratch.ints.length < n) scratch.ints = new Float64Array(n);
+    return scratch.ints;
+}
+
+function unpack(data, rep, bitmap, grid, win, scratch) {
+    const ints = rep.template === 0 ? unpackSimple(data, rep, scratch) : unpackComplex(data, rep, scratch);
     const scale = 2 ** rep.binaryScale;
     const decimal = 10 ** -rep.decimalScale;
     const { ni } = grid;
@@ -191,8 +197,8 @@ function unpack(data, rep, bitmap, grid, win) {
     return out;
 }
 
-function unpackSimple(data, rep) {
-    const ints = scratchInts(rep.count);
+function unpackSimple(data, rep, scratch) {
+    const ints = scratchInts(scratch, rep.count);
     ints.fill(0, 0, rep.count);
     if (rep.bits === 0) return ints;
     const bits = new Bits(data);
@@ -200,7 +206,7 @@ function unpackSimple(data, rep) {
     return ints;
 }
 
-function unpackComplex(data, rep) {
+function unpackComplex(data, rep, scratch) {
     const n = rep.count;
     let offset = 0;
     let first = 0;
@@ -226,9 +232,9 @@ function unpackComplex(data, rep) {
     if (g) lengths[g - 1] = rep.lastLength;
     bits.align();
 
-    const ints = scratchInts(n);
-    if (rep.missingMode && missingScratch.length < n) missingScratch = new Uint8Array(n);
-    const missing = missingScratch;
+    const ints = scratchInts(scratch, n);
+    if (rep.missingMode && scratch.missing.length < n) scratch.missing = new Uint8Array(n);
+    const missing = scratch.missing;
     if (rep.missingMode) missing.fill(0, 0, n);
     let k = 0;
     const allOnes = 2 ** rep.bits - 1;
@@ -237,7 +243,9 @@ function unpackComplex(data, rep) {
         const len = lengths[i];
         const ref = refs[i];
         if (w === 0) {
-            const isMissing = rep.missingMode && ref === allOnes;
+            // A constant group is missing when its reference is all ones (primary missing value),
+            // or all ones minus 1 (secondary) with missing value management 2
+            const isMissing = rep.missingMode && (ref === allOnes || (rep.missingMode === 2 && ref === allOnes - 1));
             for (let j = 0; j < len; j++, k++) {
                 ints[k] = ref;
                 if (isMissing) missing[k] = 1;

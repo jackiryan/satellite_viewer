@@ -16,7 +16,7 @@
  */
 import { cloudReflectance } from '../albedo.js';
 import { RangeFile, FetchStats } from './rangeFile.js';
-import { openHdf5 } from './hdf5.js';
+import { decodeValues, openHdf5 } from './hdf5.js';
 import { PRODUCTS, chooseSatellite, findScan, toScanAngles } from './goes.js';
 import { CLOUD_LEVELS, findStep, pressureHeight, readStep } from './gfs.js';
 
@@ -99,11 +99,8 @@ async function buildGoes({ lat, lon, time, window, fetchFn, mark }) {
         let chunks = 0;
         await Promise.all(PRODUCTS[product].variables.map(async (name) => {
             const ds = name === first.name ? first : await h5.get(name);
-            const attrs = await ds.attrs();
-            const fill = attrs._FillValue ?? 65535;
-            const values = region ? await ds.readRegion(region.rows, region.cols, fill) : null;
+            variables[name] = await readVariable(ds, region);
             chunks += ds.lastChunkCount ?? 0;
-            variables[name] = { values, fill, scale: attrs.scale_factor ?? 1, offset: attrs.add_offset ?? 0 };
         }));
         products[product] = { grid, region, variables, file, stats: rangeFile.stats, chunks };
     }));
@@ -119,7 +116,7 @@ async function buildGoes({ lat, lon, time, window, fetchFn, mark }) {
     }
     mark('goes_read', { requests, bytes: bytes + stats.bytes });
 
-    const fine = resampleGoes(window, products);
+    const fine = resampleGoes(window, products, satellite.lon0);
     mark('goes_resampled');
 
     return {
@@ -145,6 +142,29 @@ async function buildGoes({ lat, lon, time, window, fetchFn, mark }) {
             bytesRead: bytes + stats.bytes
         }
     };
+}
+
+// netCDF's default fill values, for variables without a _FillValue attribute
+const NC_FILL = { int: { 1: -127, 2: -32767, 4: -2147483647 }, uint: { 1: 255, 2: 65535, 4: 4294967295 }, float: 9.969209968386869e36 };
+const AS_UNSIGNED = new Map([[Int8Array, Uint8Array], [Int16Array, Uint16Array], [Int32Array, Uint32Array]]);
+
+/**
+ * Read a variable's region (or nothing, with no region), and its fill value as the stored type
+ * holds it, so `raw === fill` finds it. netCDF writes unsigned integers (GOES HT, COD, AOD, ...)
+ * as signed HDF5 types with _Unsigned = "true"; those are reinterpreted as unsigned, fill included.
+ */
+async function readVariable(ds, region) {
+    const attrs = await ds.attrs();
+    const { cls, size, signed } = ds.type;
+    let fill = decodeValues(new Uint8Array(size), ds.type, 1);       // one value of the stored type
+    fill[0] = attrs._FillValue ?? (cls === 1 ? NC_FILL.float : NC_FILL[signed ? 'int' : 'uint'][size]);
+    let values = region ? await ds.readRegion(region.rows, region.cols, fill[0]) : null;
+    const Unsigned = attrs._Unsigned === 'true' && AS_UNSIGNED.get(fill.constructor);
+    if (Unsigned) {
+        fill = new Unsigned(fill.buffer, fill.byteOffset, 1);
+        if (values) values = new Unsigned(values.buffer, values.byteOffset, values.length);
+    }
+    return { values, fill: fill[0], scale: attrs.scale_factor ?? 1, offset: attrs.add_offset ?? 0 };
 }
 
 /** Rows and columns of a product's grid that the window's points can appear in, cloud tops included. */
@@ -190,13 +210,12 @@ function scaled(product, name, raw) {
     return raw === v.fill ? NaN : raw * v.scale + v.offset;
 }
 
-function resampleGoes(window, products) {
+function resampleGoes(window, products, lon0) {
     const { rows, cols } = window;
     const rgba = new Uint8Array(rows * cols * 4);
     const aod = new Float32Array(rows * cols).fill(NaN);
     const angstrom = new Float32Array(rows * cols).fill(NaN);
     const { ACHA, CCL, COD, ACTP, AOD } = products;
-    const lon0 = (ACHA ?? CCL).grid.lon0;
     for (let r = 0; r < rows; r++) {
         const la = texelLat(window, r);
         for (let c = 0; c < cols; c++) {

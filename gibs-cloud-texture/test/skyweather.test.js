@@ -144,3 +144,53 @@ test('range fetches retry dropped connections and 52x errors, and give up on 404
     const tail = await fetchBytes(async () => new Response(body.slice(95), { status: 206, headers: { 'Content-Range': 'bytes 95-99/100' } }), 'https://s3.test/f', null, [95, 110], { delays: [] });
     assert.equal(tail.length, 5);
 });
+
+test('range fetches can run to the end of the file, and a stalled request is retried', async () => {
+    const { fetchBytes } = await import('../src/skyweather/rangeFile.js');
+    const body = new Uint8Array(100).map((_, i) => i);
+    const headersSeen = [];
+    const tail = await fetchBytes(async (url, { headers }) => {
+        headersSeen.push(headers.Range);
+        return new Response(body.slice(90), { status: 206, headers: { 'Content-Range': 'bytes 90-99/100' } });
+    }, 'https://s3.test/f', null, [90, null], { delays: [] });
+    assert.deepEqual(headersSeen, ['bytes=90-']);
+    assert.equal(tail.length, 10);
+    // A server that ignores Range sends everything: the tail is cut out of it
+    const whole = await fetchBytes(async () => new Response(body), 'https://s3.test/f', null, [90, null], { delays: [] });
+    assert.deepEqual(Array.from(whole), Array.from(body.slice(90)));
+
+    let calls = 0;
+    const stalls = (url, { signal }) => (calls++ === 0
+        ? new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
+        : Promise.resolve(new Response(body.slice(0, 5), { status: 206 })));
+    const bytes = await fetchBytes(stalls, 'https://s3.test/f', null, [0, 5], { delays: [0], stallMs: 20 });
+    assert.equal(bytes.length, 5);
+    assert.equal(calls, 2);
+});
+
+test('range fetches with one fetchFn keep at most 6 connections open', async () => {
+    const { fetchBytes } = await import('../src/skyweather/rangeFile.js');
+    let open = 0;
+    let most = 0;
+    const fetchFn = async () => {
+        most = Math.max(most, ++open);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        open--;
+        return new Response(new Uint8Array(4), { status: 206 });
+    };
+    await Promise.all(Array.from({ length: 20 }, () => fetchBytes(fetchFn, 'https://s3.test/f', null, [0, 4], { delays: [] })));
+    assert.equal(most, 6);
+});
+
+test('a failed block read is not cached, and is fetched again on the next read', async () => {
+    const bytes = new Uint8Array(3 * 65536).map((_, i) => i & 0xff);
+    const { fetchFn } = rangeServer(bytes);
+    let fail = true;
+    const flaky = async (url, init) => (fail ? new Response('', { status: 404 }) : fetchFn(url, init));
+    const file = new RangeFile('https://s3.test/f', { fetchFn: flaky, size: bytes.length });
+    await assert.rejects(file.read(1000, 2 * 65536), /404/);
+    fail = false;
+    const again = await file.read(1000, 2 * 65536);
+    assert.equal(again[0], 1000 & 0xff);
+    assert.equal(file.stats.requests, 1);
+});

@@ -6,6 +6,7 @@
  * GRIB messages) go through readRanges(), which merges ranges that are close together into one
  * request and fetches the rest in parallel.
  */
+import { RETRYABLE, sleep } from '../gibs.js';
 
 export const BLOCK_SIZE = 64 * 1024;
 // Ranges closer than this are fetched as one request: a gap this size costs less to download
@@ -33,13 +34,40 @@ export class FetchStats {
 
 export class RangeFileError extends Error {}
 
-// Statuses worth trying again: S3 throttling and server errors, and Cloudflare's own 52x
-// errors (from inside a Worker, a dropped or reset connection to S3 comes back as 520 to 524)
-const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
 const RETRY_DELAYS = [250, 1000, 3000];     // ms before each retry
-// A request that hangs is given up and retried: on Cloudflare, one stalled S3 read held a whole
-// build for 38 s before failing with a 520
-const REQUEST_TIMEOUT_MS = 10_000;
+// A request that goes this long without receiving anything is given up and retried: on
+// Cloudflare, one stalled S3 read held a whole build for 38 s before failing with a 520
+const STALL_TIMEOUT_MS = 10_000;
+
+// Workers allow 6 connections open at once per request; later fetch() calls wait inside fetch
+// for one to close. Requests made with the same fetchFn (one build) take turns here instead, so
+// a request's stall timer only starts once it is really sent.
+const MAX_CONNECTIONS = 6;
+const slotsByFetch = new WeakMap();
+
+class Slots {
+    constructor(count) {
+        this.free = count;
+        this.waiting = [];
+    }
+
+    async acquire() {
+        if (this.free > 0) this.free--;
+        else await new Promise((resolve) => this.waiting.push(resolve));
+    }
+
+    release() {
+        const next = this.waiting.shift();
+        if (next) next();
+        else this.free++;
+    }
+}
+
+function slotsFor(fetchFn) {
+    let slots = slotsByFetch.get(fetchFn);
+    if (!slots) slotsByFetch.set(fetchFn, (slots = new Slots(MAX_CONNECTIONS)));
+    return slots;
+}
 
 /** True when a 206 response stops at the end of the object (a range past the end is cut short). */
 function reachesEnd(response, end) {
@@ -47,27 +75,60 @@ function reachesEnd(response, end) {
     return m !== null && Number(m[1]) === end;
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The whole body, calling onProgress() for each chunk that arrives. */
+async function readBody(response, onProgress) {
+    if (!response.body) return new Uint8Array(0);
+    const reader = response.body.getReader();
+    const parts = [];
+    let length = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value);
+        length += value.length;
+        onProgress();
+    }
+    if (parts.length === 1) return parts[0];
+    const out = new Uint8Array(length);
+    let at = 0;
+    for (const part of parts) {
+        out.set(part, at);
+        at += part.length;
+    }
+    return out;
+}
 
 /**
  * fetch() wrapper that counts bytes and requests, and throws on HTTP errors. Network errors,
- * retryable statuses and short bodies are tried again, up to RETRY_DELAYS.length times.
+ * retryable statuses, stalls and short bodies are tried again, up to RETRY_DELAYS.length times.
+ * `range` is [start, end), or [start, null] for everything from start to the end of the object.
  */
-export async function fetchBytes(fetchFn, url, stats, range, { delays = RETRY_DELAYS } = {}) {
-    const headers = range ? { Range: `bytes=${range[0]}-${range[1] - 1}` } : {};
-    const where = `${url}${range ? ` (bytes ${range[0]}-${range[1] - 1})` : ''}`;
+export async function fetchBytes(fetchFn, url, stats, range, { delays = RETRY_DELAYS, stallMs = STALL_TIMEOUT_MS } = {}) {
+    const end = range?.[1] ?? null;
+    const span = range && `${range[0]}-${end === null ? '' : end - 1}`;
+    const headers = range ? { Range: `bytes=${span}` } : {};
+    const where = `${url}${range ? ` (bytes ${span})` : ''}`;
+    const slots = slotsFor(fetchFn);
     for (let attempt = 0; ; attempt++) {
         let failure;
+        await slots.acquire();
+        const controller = new AbortController();
+        let timer;
+        const arm = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => controller.abort(new Error(`nothing received for ${stallMs / 1000} s`)), stallMs);
+        };
         try {
-            const response = await fetchFn(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+            arm();
+            const response = await fetchFn(url, { headers, signal: controller.signal });
             if (response.ok) {
-                const bytes = new Uint8Array(await response.arrayBuffer());
+                const bytes = await readBody(response, arm);
                 if (range && response.status === 200) {
                     // The server ignored Range and sent the whole object: cut out what was asked for
                     stats?.add(url, bytes.length);
-                    return bytes.subarray(range[0], range[1]);
+                    return bytes.subarray(range[0], end ?? bytes.length);
                 }
-                if (!range || bytes.length === range[1] - range[0] || reachesEnd(response, range[0] + bytes.length)) {
+                if (!range || bytes.length === end - range[0] || reachesEnd(response, range[0] + bytes.length)) {
                     stats?.add(url, bytes.length);
                     return bytes;
                 }
@@ -80,6 +141,9 @@ export async function fetchBytes(fetchFn, url, stats, range, { delays = RETRY_DE
         } catch (error) {
             if (error instanceof RangeFileError) throw error;
             failure = error.message;
+        } finally {
+            clearTimeout(timer);
+            slots.release();
         }
         if (attempt >= delays.length) {
             throw new RangeFileError(`${failure} from ${where}, after ${attempt + 1} tries`);
@@ -117,10 +181,18 @@ export class RangeFile {
             const start = a * BLOCK_SIZE;
             const end = Math.min((z + 1) * BLOCK_SIZE, this.size);
             const whole = fetchBytes(this.fetchFn, this.url, this.stats, [start, end]);
+            const pending = [];
             for (let b = a; b <= z; b++) {
                 const offset = (b - a) * BLOCK_SIZE;
-                this.blocks.set(b, whole.then((bytes) => bytes.subarray(offset, offset + BLOCK_SIZE)));
+                const block = whole.then((bytes) => bytes.subarray(offset, offset + BLOCK_SIZE));
+                block.catch(() => {});     // handled when awaited; read() may stop at an earlier block
+                this.blocks.set(b, block);
+                pending.push([b, block]);
             }
+            // A failed run is dropped from the cache, so a later read fetches it again
+            whole.catch(() => {
+                for (const [b, block] of pending) if (this.blocks.get(b) === block) this.blocks.delete(b);
+            });
         }
     }
 

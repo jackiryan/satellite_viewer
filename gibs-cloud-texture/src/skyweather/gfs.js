@@ -4,7 +4,7 @@
  * no more than one global field is ever in memory.
  */
 import { fetchBytes } from './rangeFile.js';
-import { decodeGrib2 } from './grib2.js';
+import { decodeGrib2, grib2Scratch } from './grib2.js';
 
 export const GFS_BUCKET = 'https://noaa-gfs-bdp-pds.s3.amazonaws.com';
 // The cycle's files appear about 3.5 hours after the run time; older runs are tried after
@@ -47,7 +47,7 @@ export function parseIdx(text) {
     const lines = text.trim().split('\n').map((line) => line.split(':'));
     return lines.map((p, i) => ({
         offset: Number(p[1]),
-        end: i + 1 < lines.length ? Number(lines[i + 1][1]) : null,
+        end: i + 1 < lines.length ? Number(lines[i + 1][1]) : null,     // null: to the end of the file
         variable: p[3],
         level: p[4],
         timing: p[5]
@@ -101,13 +101,18 @@ export async function readStep({ step, window, fetchFn, stats, onField = () => {
     const fields = {};
     let crop = null;
     let decodeMs = 0;
-    let queue = wanted.filter((w) => w.entry);
+    const queue = wanted.filter((w) => w.entry);
+    // Shared by this step's decodes, and dropped with it
+    const scratch = grib2Scratch();
+    // Once one message fails the step has failed: the other workers stop taking messages
+    let failed = false;
     const worker = async () => {
-        while (queue.length) {
+        while (queue.length && !failed) {
             const { name, entry } = queue.shift();
             const bytes = await fetchBytes(fetchFn, step.url, stats, [entry.offset, entry.end]);
+            if (failed) return;
             const t0 = Date.now();
-            const message = decodeGrib2(bytes, { crop: (grid) => cropWindow(window, grid) });
+            const message = decodeGrib2(bytes, { crop: (grid) => cropWindow(window, grid), scratch });
             crop ??= { ...message.window, grid: message.grid };
             fields[name] = message.values;
             decodeMs += Date.now() - t0;
@@ -115,7 +120,10 @@ export async function readStep({ step, window, fetchFn, stats, onField = () => {
         }
     };
     // Workers allow 6 open connections per request; more would only queue
-    await Promise.all(Array.from({ length: 6 }, worker));
+    await Promise.all(Array.from({ length: 6 }, () => worker().catch((error) => {
+        failed = true;
+        throw error;
+    })));
     return { fields, crop, missing, decodeMs };
 }
 

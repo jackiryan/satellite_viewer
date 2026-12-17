@@ -56,7 +56,9 @@ export function tileUrl(config, date, level, row, col) {
     return `${config.gibsBaseUrl}/wmts.cgi?${params}`;
 }
 
-export const RETRYABLE = new Set([408, 429, 500, 502, 503, 504]);
+// Statuses worth trying again: throttling and server errors, and Cloudflare's own 52x errors
+// (from inside a Worker, a dropped or reset connection upstream comes back as 520 to 524)
+export const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Pull the human-readable part out of an OGC ExceptionReport (or any short text body)
