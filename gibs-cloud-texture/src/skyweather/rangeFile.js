@@ -37,6 +37,9 @@ export class RangeFileError extends Error {}
 // errors (from inside a Worker, a dropped or reset connection to S3 comes back as 520 to 524)
 const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
 const RETRY_DELAYS = [250, 1000, 3000];     // ms before each retry
+// A request that hangs is given up and retried: on Cloudflare, one stalled S3 read held a whole
+// build for 38 s before failing with a 520
+const REQUEST_TIMEOUT_MS = 10_000;
 
 /** True when a 206 response stops at the end of the object (a range past the end is cut short). */
 function reachesEnd(response, end) {
@@ -56,7 +59,7 @@ export async function fetchBytes(fetchFn, url, stats, range, { delays = RETRY_DE
     for (let attempt = 0; ; attempt++) {
         let failure;
         try {
-            const response = await fetchFn(url, { headers });
+            const response = await fetchFn(url, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
             if (response.ok) {
                 const bytes = new Uint8Array(await response.arrayBuffer());
                 if (range && response.status === 200) {
