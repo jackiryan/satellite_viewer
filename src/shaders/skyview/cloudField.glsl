@@ -101,7 +101,7 @@ float cloudDensity(int layer, vec2 x, float z, float dz, vec2 footprint, out flo
     float over = n - probit(1.0 - cover);
     float heaped = cloudShell[layer].w;
     // heaped: a dome over a flat base, as high as the noise is over its threshold
-    float dome = clamp(over / 1.6, 0.0, 1.0);
+    float dome = clamp(over / 2.6, 0.0, 1.0);
     float domeTop = sqrt(dome);
     // (the share of the heights the step crosses that are under the dome's top)
     float span = max(dz, shape.z);
@@ -110,6 +110,16 @@ float cloudDensity(int layer, vec2 x, float z, float dz, vec2 footprint, out flo
     // layered: the whole layer, a little thicker where the noise is higher
     float sheet = smoothstep(0.0, shape.z * 3.0, over) * (0.65 + 0.35 * clamp(over / 2.5, 0.0, 1.0));
     float density = mix(sheet, heap, heaped);
+    // ice cloud (cirrus) is fibrous: fine strands along the wind, a tenth of the patches'
+    // size across, fading out where a pixel is wider than a strand
+    float strand = shape.x / 10.0;
+    float strands = shape.w * (1.0 - smoothstep(0.5 * strand, 2.0 * strand, footprint.x));
+    if (strands > 0.0) {
+        vec2 f = vec2(dot(at, wind) / (1.5 * shape.x), dot(at, vec2(-wind.y, wind.x)) / strand);
+        f.y += 0.6 * gradientNoise(f * vec2(2.0, 0.15) + 3.7);
+        float fiber = gradientNoise(f) + 0.5 * gradientNoise(f * vec2(2.1, 2.3) + 11.3);
+        density *= mix(1.0, 1.7 * smoothstep(-0.12, 0.25, fiber), strands);
+    }
     top = mix(1.0, domeTop, heaped);
     // and far off, where the noise is too fine to see, the layer's mean
     float mean = cover * mix(0.8, 0.35, heaped);

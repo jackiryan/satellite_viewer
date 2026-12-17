@@ -58,8 +58,10 @@ const float CLOUD_REFLECT = 0.8;
 // covers the sky)
 const float CLOUD_FIELD_SHADE = 0.7;
 
-// The optical depth of the cloud of layer i between p (z up through the layer) and the Sun
-float cloudToSun(int i, vec3 p, float z, float mu0) {
+// The optical depth of the cloud of layer i between p (z up through the layer) and the Sun:
+// in the cloud it is in (x), whose light it scatters on, and beyond it in the other clouds of
+// the layer on the way (y), which shade it as a whole
+vec2 cloudToSun(int i, vec3 p, float z, float mu0) {
     vec4 shell = cloudShell[i];
     float sigma = shell.z / (shell.y * cloudKm);  // per km
     float depth = 0.0;
@@ -79,15 +81,19 @@ float cloudToSun(int i, vec3 p, float z, float mu0) {
     // the rest of the way out of the layer, toward the Sun
     float left = (mu0 >= 0.0 ? 1.0 - z : z) * shell.y * cloudKm / max(abs(mu0), 0.01);
     float far = min(left, 300.0) - last;
+    float beyond = 0.0;
     if (far > 0.0) {
         vec3 q = p + sunDirection * ((last + 0.5 * far) / cloudKm);
         float cover = cloudCoverAt(i, vec2(dot(q, cloudEast), dot(q, cloudNorth)) * cloudKm);
         // (heaped clouds: about one in so many of a cloud's widths along the way is cloud;
         // layered ones: the whole of it)
+        // (within a layered cloud the light goes on diffusing through it, as through the
+        // cloud the point is in; ice scatters it mostly onward, so a thin deck of it dims it less)
         float heaped = CLOUD_FIELD_SHADE * far / cloudShape[i].x;
-        depth += cover * mix(sigma * far, heaped, shell.w);
+        depth += (1.0 - shell.w) * cover * sigma * far * mix(1.0, 0.3, cloudShape[i].w);
+        beyond = shell.w * cover * heaped;
     }
-    return depth;
+    return vec2(depth, beyond);
 }
 
 // Clouds lit by the Sun are many times brighter than the blue sky the view's exposure is set
@@ -225,13 +231,18 @@ vec3 cloudsOver(vec3 origin, vec3 dir, vec3 sky, vec3 skyThrough, float pixelAng
             // under a high one), and beyond them the rest of the way through the layer on
             // average, as far as the layer there covers the sky (so that a low Sun under a
             // broken deck lights the cloud only where the sky toward it opens up)
-            float depth = cloudToSun(i, p, z, mu0);
+            vec2 toSun = cloudToSun(i, p, z, mu0);
+            float depth = toSun.x;
+            sun *= exp(-toSun.y);
             float direct = exp(-depth);
             // (light scattered many times: as much as comes in, near the cloud's lit face, and
             // less deeper in; only in cloud thick enough to scatter it many times)
             float scattered = CLOUD_REFLECT * 2.0 / (2.0 + (1.0 - g) * depth) * (1.0 - exp(-0.5 * shell.z));
             vec3 skyOn = skyIrradiance(mu0, airColumnsAt(r - earthRadius, max(mu0, 0.0)));
-            vec3 source = sun * (scattered + phase * direct) + skyOn * (CLOUD_AMBIENT * mix(0.4, 1.0, min(z, top) / max(top, 1e-3)))
+            // (the sky's light on it: on a heaped cloud's sides and top, less on its base; into
+            // a layered one through its top, diffusing down through it as the Sun's does)
+            float skyward = mix(2.0 / (2.0 + (1.0 - g) * shell.z * max(top - z, 0.0)), mix(0.4, 1.0, min(z, top) / max(top, 1e-3)), shell.w);
+            vec3 source = sun * (scattered + phase * direct) + skyOn * (CLOUD_AMBIENT * skyward)
                         + CLOUD_GROUND_BOUNCE * (sun * max(mu0, 0.0) + skyOn);
             light += cloudT * alpha * source;
             cloudT *= 1.0 - alpha;

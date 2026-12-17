@@ -8,7 +8,7 @@
  *                     a cumulus or a deep overcast, under 3 for cirrus)
  *   heaped            0 layered (stratus, altostratus), 1 heaped (cumulus, altocumulus)
  *   size              the clouds' size, km
- *   streaks           how far they are drawn out along the wind (1 none; cirrus 4 to 8)
+ *   streaks           how far they are drawn out along the wind (1 none; cirrus about 4)
  *   softness          how soft their edges are
  *   ice               1 for ice clouds (cirrus), 0 for water
  *   wind              { from: degrees, speed: m/s }, which way they drift
@@ -31,12 +31,12 @@ const layer = (overrides) => ({ ...CLEAR, ...overrides, wind: { ...CLEAR.wind, .
 // pixels of a satellite's picture, which are mostly far less)
 export const CLOUD_TYPES = {
     cumulus: layer({ base: 1.2, thickness: 1.0, coverage: 0.35, opticalDepth: 40, heaped: 1, size: 1.3, softness: 0.12 }),
-    stratocumulus: layer({ base: 0.8, thickness: 0.6, coverage: 0.75, opticalDepth: 20, heaped: 0.5, size: 2.5, softness: 0.25 }),
+    stratocumulus: layer({ base: 0.8, thickness: 0.6, coverage: 0.75, opticalDepth: 20, heaped: 1, size: 2.5, softness: 0.25 }),
     stratus: layer({ base: 0.5, thickness: 1.0, coverage: 1, opticalDepth: 40, heaped: 0, size: 6, softness: 0.4 }),
-    altocumulus: layer({ base: 3.5, thickness: 0.6, coverage: 0.5, opticalDepth: 10, heaped: 0.7, size: 0.8, softness: 0.15 }),
+    altocumulus: layer({ base: 3.5, thickness: 0.6, coverage: 0.5, opticalDepth: 10, heaped: 1, size: 0.8, softness: 0.15 }),
     altostratus: layer({ base: 3.5, thickness: 1.5, coverage: 0.9, opticalDepth: 8, heaped: 0, size: 8, softness: 0.5 }),
-    cirrus: layer({ base: 8.5, thickness: 1.0, coverage: 0.35, opticalDepth: 0.8, heaped: 0, size: 3, streaks: 6, softness: 0.6, ice: 1, wind: { from: 250, speed: 35 } }),
-    cirrostratus: layer({ base: 8.5, thickness: 1.5, coverage: 0.95, opticalDepth: 0.4, heaped: 0, size: 12, streaks: 3, softness: 0.8, ice: 1, wind: { from: 250, speed: 35 } })
+    cirrus: layer({ base: 8.5, thickness: 1.0, coverage: 0.35, opticalDepth: 0.8, heaped: 0, size: 3, streaks: 4, softness: 0.6, ice: 1, wind: { from: 250, speed: 35 } }),
+    cirrostratus: layer({ base: 8.5, thickness: 1.5, coverage: 0.95, opticalDepth: 0.4, heaped: 0, size: 12, streaks: 2, softness: 0.8, ice: 1, wind: { from: 250, speed: 35 } })
 };
 
 const NONE = layer({});
@@ -48,7 +48,7 @@ export const CLOUD_PRESETS = {
     overcast: [CLOUD_TYPES.stratus, layer({ ...CLOUD_TYPES.altostratus, coverage: 0.6 }), NONE],
     cirrus: [NONE, NONE, CLOUD_TYPES.cirrus],
     // a sunset sky: broken altocumulus and cirrus, clear toward the setting Sun beyond about
-    // 150 km, so the low Sun gets under them (see sunsetMap)
+    // 150 km (coverageMap, with the setting Sun's azimuth), so a low Sun gets under them
     sunset: [NONE, layer({ ...CLOUD_TYPES.altocumulus, coverage: 0.55 }), layer({ ...CLOUD_TYPES.cirrus, coverage: 0.4 })],
     stratocumulus: [CLOUD_TYPES.stratocumulus, NONE, NONE],
     mixed: [layer({ ...CLOUD_TYPES.cumulus, coverage: 0.25 }), layer({ ...CLOUD_TYPES.altocumulus, coverage: 0.3 }), layer({ ...CLOUD_TYPES.cirrus, coverage: 0.3 })]
@@ -99,17 +99,19 @@ export function cloudsFromForecast(hour) {
         from: hour[`wind_direction_${level}hPa`] ?? fallback.from,
         speed: (hour[`wind_speed_${level}hPa`] ?? fallback.speed * 3.6) / 3.6
     });
-    const heaped = unstable && low < 0.85 ? 1 : low > 0.6 ? 0.2 : 0.6;
+    // (cumulus where the air is unstable and it isn't overcast; otherwise stratocumulus, or
+    // stratus once the low cloud closes over)
+    const kind = unstable && low < 0.85 ? 'cumulus' : low > 0.9 ? 'stratus' : 'stratocumulus';
     const lowLayer = layer({
-        ...(heaped > 0.5 ? CLOUD_TYPES.cumulus : low > 0.9 ? CLOUD_TYPES.stratus : CLOUD_TYPES.stratocumulus),
-        base: lcl, coverage: low, heaped,
-        opticalDepth: (heaped > 0.5 ? 40 : low > 0.9 ? 40 : 20) * (raining ? 2 : 1),
+        ...CLOUD_TYPES[kind],
+        base: lcl, coverage: low,
+        opticalDepth: CLOUD_TYPES[kind].opticalDepth * (raining ? 2 : 1),
         wind: wind(850, CLEAR.wind)
     });
     const midLayer = layer({
         ...(mid > 0.8 ? CLOUD_TYPES.altostratus : CLOUD_TYPES.altocumulus),
         base: Math.max(3.5, lcl + 1.5), coverage: mid,
-        opticalDepth: (mid > 0.8 ? 8 : 10) * (raining ? 2 : 1),
+        opticalDepth: (mid > 0.8 ? CLOUD_TYPES.altostratus : CLOUD_TYPES.altocumulus).opticalDepth * (raining ? 2 : 1),
         wind: wind(500, CLEAR.wind)
     });
     const highLayer = layer({
@@ -219,10 +221,13 @@ export class SkyClouds {
     }
 }
 
-// The clouds a page asks for in its address (?clouds=cumulus), as layers and a map, or null
+// The clouds a page asks for in its address (?clouds=cumulus), as layers and a map, or null;
+// &clear=<degrees> clears the sky that way beyond 150 km (for a sunset under a broken deck)
 export function cloudsFromAddress(search) {
-    const name = new URLSearchParams(search).get('clouds');
+    const parameters = new URLSearchParams(search);
+    const name = parameters.get('clouds');
     const layers = name && CLOUD_PRESETS[name];
     if (!layers) return null;
-    return { layers, map: null };
+    const clear = parseFloat(parameters.get('clear'));
+    return { layers, map: Number.isFinite(clear) ? coverageMap(layers, { clearAzimuth: clear }) : null };
 }
