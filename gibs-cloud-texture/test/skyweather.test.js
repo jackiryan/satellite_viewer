@@ -120,3 +120,27 @@ test('the sky weather test route is off unless switched on, and checks its param
         assert.equal((await call(`/sky-weather-test?${query}`, { SKY_WEATHER_TEST: '1' })).status, 400, query);
     }
 });
+
+test('range fetches retry dropped connections and 52x errors, and give up on 404', async () => {
+    const { fetchBytes, FetchStats: Stats } = await import('../src/skyweather/rangeFile.js');
+    const body = new Uint8Array(100).map((_, i) => i);
+    const replies = [() => { throw new TypeError('Network connection lost.'); },
+        () => new Response('', { status: 520 }),
+        () => new Response(body.slice(10, 15), { status: 206 }),          // short body
+        () => new Response(body.slice(10, 20), { status: 206 })];
+    let calls = 0;
+    const stats = new Stats();
+    const bytes = await fetchBytes(async () => replies[calls++](), 'https://s3.test/f', stats, [10, 20], { delays: [0, 0, 0] });
+    assert.deepEqual(Array.from(bytes), [10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
+    assert.equal(calls, 4);
+    assert.equal(stats.retries, 3);
+    assert.equal(stats.requests, 1);
+
+    let tries = 0;
+    await assert.rejects(fetchBytes(async () => { tries++; return new Response('', { status: 404 }); }, 'https://s3.test/f', null, [0, 5], { delays: [0] }), /404/);
+    assert.equal(tries, 1);
+    await assert.rejects(fetchBytes(async () => new Response('', { status: 503 }), 'https://s3.test/f', null, [0, 5], { delays: [0, 0] }), /503 .* after 3 tries/);
+    // The last range of a file can stop short at its end
+    const tail = await fetchBytes(async () => new Response(body.slice(95), { status: 206, headers: { 'Content-Range': 'bytes 95-99/100' } }), 'https://s3.test/f', null, [95, 110], { delays: [] });
+    assert.equal(tail.length, 5);
+});

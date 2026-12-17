@@ -109,9 +109,13 @@ async function buildGoes({ lat, lon, time, window, fetchFn, mark }) {
     }));
     let bytes = 0;
     let requests = stats.requests;
+    let retries = stats.retries;
+    const retried = [...stats.retried];
     for (const p of Object.values(products)) {
         bytes += p.stats.bytes;
         requests += p.stats.requests;
+        retries += p.stats.retries;
+        retried.push(...p.stats.retried);
     }
     mark('goes_read', { requests, bytes: bytes + stats.bytes });
 
@@ -136,6 +140,8 @@ async function buildGoes({ lat, lon, time, window, fetchFn, mark }) {
             } : null])),
             listing: { requests: stats.requests, bytes: stats.bytes },
             requests,
+            retries,
+            retried: retried.slice(0, 20),
             bytesRead: bytes + stats.bytes
         }
     };
@@ -246,6 +252,7 @@ async function buildGfs({ time, window, fetchFn, mark }) {
         report: {
             run: new Date(step.run).toISOString(), forecastHour: step.hour, valid: new Date(step.valid).toISOString(),
             fields: Object.keys(fields).length, missing, requests: stats.requests, bytesRead: stats.bytes,
+            retries: stats.retries, retried: stats.retried,
             decodeMs
         }
     };

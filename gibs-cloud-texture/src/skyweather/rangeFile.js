@@ -16,6 +16,8 @@ export class FetchStats {
     constructor() {
         this.requests = 0;
         this.bytes = 0;
+        this.retries = 0;
+        this.retried = [];          // "status url bytes" for each retry, so a report shows them
         this.byHost = {};
     }
 
@@ -31,20 +33,60 @@ export class FetchStats {
 
 export class RangeFileError extends Error {}
 
-/** fetch() wrapper that counts bytes and requests, and throws on HTTP errors. */
-export async function fetchBytes(fetchFn, url, stats, range) {
+// Statuses worth trying again: S3 throttling and server errors, and Cloudflare's own 52x
+// errors (from inside a Worker, a dropped or reset connection to S3 comes back as 520 to 524)
+const RETRYABLE = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+const RETRY_DELAYS = [250, 1000, 3000];     // ms before each retry
+
+/** True when a 206 response stops at the end of the object (a range past the end is cut short). */
+function reachesEnd(response, end) {
+    const m = /\/(\d+)$/.exec(response.headers.get('Content-Range') ?? '');
+    return m !== null && Number(m[1]) === end;
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/**
+ * fetch() wrapper that counts bytes and requests, and throws on HTTP errors. Network errors,
+ * retryable statuses and short bodies are tried again, up to RETRY_DELAYS.length times.
+ */
+export async function fetchBytes(fetchFn, url, stats, range, { delays = RETRY_DELAYS } = {}) {
     const headers = range ? { Range: `bytes=${range[0]}-${range[1] - 1}` } : {};
-    const response = await fetchFn(url, { headers });
-    if (!response.ok) {
-        throw new RangeFileError(`${response.status} from ${url}${range ? ` (bytes ${range[0]}-${range[1] - 1})` : ''}`);
+    const where = `${url}${range ? ` (bytes ${range[0]}-${range[1] - 1})` : ''}`;
+    for (let attempt = 0; ; attempt++) {
+        let failure;
+        try {
+            const response = await fetchFn(url, { headers });
+            if (response.ok) {
+                const bytes = new Uint8Array(await response.arrayBuffer());
+                if (range && response.status === 200) {
+                    // The server ignored Range and sent the whole object: cut out what was asked for
+                    stats?.add(url, bytes.length);
+                    return bytes.subarray(range[0], range[1]);
+                }
+                if (!range || bytes.length === range[1] - range[0] || reachesEnd(response, range[0] + bytes.length)) {
+                    stats?.add(url, bytes.length);
+                    return bytes;
+                }
+                failure = `short body (${bytes.length} bytes)`;
+            } else {
+                response.body?.cancel().catch(() => {});
+                if (!RETRYABLE.has(response.status)) throw new RangeFileError(`${response.status} from ${where}`);
+                failure = String(response.status);
+            }
+        } catch (error) {
+            if (error instanceof RangeFileError) throw error;
+            failure = error.message;
+        }
+        if (attempt >= delays.length) {
+            throw new RangeFileError(`${failure} from ${where}, after ${attempt + 1} tries`);
+        }
+        if (stats) {
+            stats.retries++;
+            if (stats.retried.length < 20) stats.retried.push(`${failure} ${where}`);
+        }
+        await sleep(delays[attempt]);
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    stats?.add(url, bytes.length);
-    if (range && response.status === 200) {
-        // The server ignored Range and sent the whole object: cut out what was asked for
-        return bytes.subarray(range[0], range[1]);
-    }
-    return bytes;
 }
 
 export class RangeFile {
