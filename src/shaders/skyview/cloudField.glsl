@@ -54,10 +54,11 @@ float cloudCoverAt(int layer, vec2 x) {
 }
 
 // How much cloud of this layer there is at x (km), at the height `z` up through the layer
-// (0 its base, 1 its top), 0 to 1; and in `top`, how high the cloud there reaches (the same
-// scale). footprint: the width of ground (km) a pixel covers there, past which the noise's
+// (0 its base, 1 its top), 0 to 1, on average over the heights from z - dz/2 to z + dz/2 (the
+// part of the layer a step through it crosses); and in `top`, how high the cloud there reaches
+// (the same scale). footprint.x: the width of ground (km) a pixel covers there, past which the noise's
 // finer octaves are left out, and the cloud thins toward the layer's mean.
-float cloudDensity(int layer, vec2 x, float z, float footprint, out float top) {
+float cloudDensity(int layer, vec2 x, float z, float dz, vec2 footprint, out float top) {
     vec4 shape = cloudShape[layer];
     vec4 motion = cloudMotion[layer];
     float cover = cloudCoverAt(layer, x);
@@ -76,11 +77,14 @@ float cloudDensity(int layer, vec2 x, float z, float footprint, out float top) {
     float sum = 0.0;
     float amplitude = 1.0;
     float kept = 0.0;
+    float seen = 0.0;
     float all = 0.0;
     float wavelength = shape.x;
     for (int k = 0; k < CLOUD_OCTAVES; k++) {
         // (an octave fades out as a pixel grows past its wavelength)
-        float keep = 1.0 - smoothstep(0.5 * wavelength, 2.0 * wavelength, footprint);
+        float keep = 1.0 - smoothstep(0.5 * wavelength, 2.0 * wavelength, max(footprint.x, footprint.y));
+        float shows = 1.0 - smoothstep(0.5 * wavelength, 2.0 * wavelength, footprint.x);
+        seen += amplitude * amplitude * shows * shows;
         if (keep > 0.0) {
             sum += amplitude * keep * gradientNoise(p);
         }
@@ -92,14 +96,17 @@ float cloudDensity(int layer, vec2 x, float z, float footprint, out float top) {
         amplitude *= 0.5;
         wavelength *= 0.5;
     }
-    float lost = 1.0 - kept / all;
+    float lost = 1.0 - seen / all;
     float n = sum / (CLOUD_NOISE_SIGMA * sqrt(max(kept, 1e-6)));
     float over = n - probit(1.0 - cover);
     float heaped = cloudShell[layer].w;
     // heaped: a dome over a flat base, as high as the noise is over its threshold
     float dome = clamp(over / 1.6, 0.0, 1.0);
     float domeTop = sqrt(dome);
-    float heap = smoothstep(z - shape.z, z, domeTop) * step(0.001, dome);
+    // (the share of the heights the step crosses that are under the dome's top)
+    float span = max(dz, shape.z);
+    // and thinning out toward the cloud's edge, where the air mixed into it evaporates it
+    float heap = clamp((domeTop - z) / span + 0.5, 0.0, 1.0) * smoothstep(0.0, 0.5, over) * step(0.001, dome);
     // layered: the whole layer, a little thicker where the noise is higher
     float sheet = smoothstep(0.0, shape.z * 3.0, over) * (0.65 + 0.35 * clamp(over / 2.5, 0.0, 1.0));
     float density = mix(sheet, heap, heaped);
@@ -147,7 +154,7 @@ float cloudThrough(vec3 origin, vec3 dir) {
         vec3 p = origin + dir * (0.5 * (t0 + t1));
         vec2 x = vec2(dot(p, cloudEast), dot(p, cloudNorth)) * cloudKm;
         float top;
-        float density = cloudDensity(i, x, 0.5, 0.0, top);
+        float density = cloudDensity(i, x, 0.5, 1.0, vec2(0.0), top);
         through *= exp(-shell.z / shell.y * density * (t1 - t0));
     }
     return through;

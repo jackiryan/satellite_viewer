@@ -27,12 +27,13 @@ const CLEAR = { base: 1, thickness: 1, coverage: 0, opticalDepth: 0, heaped: 0, 
 const layer = (overrides) => ({ ...CLEAR, ...overrides, wind: { ...CLEAR.wind, ...(overrides.wind || {}) } });
 
 // Fair-weather cumulus, altocumulus, stratus and cirrus as they usually are (WMO cloud atlas
-// heights for the mid latitudes; optical depths from ISCCP's cloud types)
+// heights for the mid latitudes; optical depths of the clouds themselves, not of the cloudy
+// pixels of a satellite's picture, which are mostly far less)
 export const CLOUD_TYPES = {
-    cumulus: layer({ base: 1.2, thickness: 1.0, coverage: 0.35, opticalDepth: 14, heaped: 1, size: 1.3, softness: 0.12 }),
-    stratocumulus: layer({ base: 0.8, thickness: 0.6, coverage: 0.75, opticalDepth: 10, heaped: 0.5, size: 2.5, softness: 0.25 }),
-    stratus: layer({ base: 0.5, thickness: 1.0, coverage: 1, opticalDepth: 30, heaped: 0, size: 6, softness: 0.4 }),
-    altocumulus: layer({ base: 3.5, thickness: 0.6, coverage: 0.5, opticalDepth: 6, heaped: 0.7, size: 0.8, softness: 0.15 }),
+    cumulus: layer({ base: 1.2, thickness: 1.0, coverage: 0.35, opticalDepth: 40, heaped: 1, size: 1.3, softness: 0.12 }),
+    stratocumulus: layer({ base: 0.8, thickness: 0.6, coverage: 0.75, opticalDepth: 20, heaped: 0.5, size: 2.5, softness: 0.25 }),
+    stratus: layer({ base: 0.5, thickness: 1.0, coverage: 1, opticalDepth: 40, heaped: 0, size: 6, softness: 0.4 }),
+    altocumulus: layer({ base: 3.5, thickness: 0.6, coverage: 0.5, opticalDepth: 10, heaped: 0.7, size: 0.8, softness: 0.15 }),
     altostratus: layer({ base: 3.5, thickness: 1.5, coverage: 0.9, opticalDepth: 8, heaped: 0, size: 8, softness: 0.5 }),
     cirrus: layer({ base: 8.5, thickness: 1.0, coverage: 0.35, opticalDepth: 0.8, heaped: 0, size: 3, streaks: 6, softness: 0.6, ice: 1, wind: { from: 250, speed: 35 } }),
     cirrostratus: layer({ base: 8.5, thickness: 1.5, coverage: 0.95, opticalDepth: 0.4, heaped: 0, size: 12, streaks: 3, softness: 0.8, ice: 1, wind: { from: 250, speed: 35 } })
@@ -102,13 +103,13 @@ export function cloudsFromForecast(hour) {
     const lowLayer = layer({
         ...(heaped > 0.5 ? CLOUD_TYPES.cumulus : low > 0.9 ? CLOUD_TYPES.stratus : CLOUD_TYPES.stratocumulus),
         base: lcl, coverage: low, heaped,
-        opticalDepth: (heaped > 0.5 ? 14 : low > 0.9 ? 30 : 10) * (raining ? 2 : 1),
+        opticalDepth: (heaped > 0.5 ? 40 : low > 0.9 ? 40 : 20) * (raining ? 2 : 1),
         wind: wind(850, CLEAR.wind)
     });
     const midLayer = layer({
         ...(mid > 0.8 ? CLOUD_TYPES.altostratus : CLOUD_TYPES.altocumulus),
         base: Math.max(3.5, lcl + 1.5), coverage: mid,
-        opticalDepth: (mid > 0.8 ? 8 : 6) * (raining ? 2 : 1),
+        opticalDepth: (mid > 0.8 ? 8 : 10) * (raining ? 2 : 1),
         wind: wind(500, CLEAR.wind)
     });
     const highLayer = layer({
