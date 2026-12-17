@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
     SPECTRUM_SIZE, WAVELENGTHS, SUNLIGHT_TABLE_SIZE, colorMatch, spectrumToScreen,
-    airSpectra, sunlightTable
+    airSpectra, sunlightTable, ozoneAlong
 } from '../src/spectrum.js';
 
 // The screen's colors for a spectrum given as a share of the Sun's in each band
@@ -55,4 +55,19 @@ test('the sunlight table: all of it through no air, less through more, none past
     }
     const [r, g, b] = texel(0, size / 2);
     assert.ok(b < g && g < r, `${r} ${g} ${b}`);
+});
+
+test('the ozone along a ray: as much as the air overhead, about a third of it along the horizon', () => {
+    const ozoneFor = ozoneAlong();
+    assert.ok(Math.abs(ozoneFor(1) - 1) < 0.01);
+    // the air's column along the horizon from the ground is 35.4 (atmosphereTable.js); the layer
+    // 15 to 35 km up is crossed far more steeply, about 11.6 of its vertical column
+    const horizon = ozoneFor(35.38);
+    assert.ok(horizon > 11 && horizon < 12.3, `${horizon}`);
+    let last = 0;
+    for (let x = 1; x < 80; x += 0.5) {
+        const ozone = ozoneFor(x);
+        assert.ok(ozone > last && ozone <= x + 0.001, `${x} ${ozone}`);
+        last = ozone;
+    }
 });

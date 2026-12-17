@@ -115,12 +115,83 @@ export function airSpectra({ ozoneScale = 1, mieDepth = 0.02, angstrom = 0.6 } =
 export const SUNLIGHT_SCALE = [4, 8];
 export const SUNLIGHT_TABLE_SIZE = 64;
 
+// The air's shape that ozoneAlong() follows, as atmosphereTable.js has it for the sky view (km):
+// the Earth's radius, the air molecules' scale height and the top of the air
+const EARTH_RADIUS_KM = 6371;
+const RAYLEIGH_SCALE_HEIGHT_KM = 8;
+const AIR_TOP_KM = 100;
+
+/* The ozone along a ray whose air molecules' column is x, in units of the layer's vertical
+ * column. The table is looked up by x alone, so this follows rays from the ground, where the
+ * sunlight the sea and the land get comes from. Spread through the air as the molecules are, the
+ * ozone would come to x: 35 along the horizon. But it lies 15 to 35 km up (OZONE_LAYER), where a
+ * ray along the horizon crosses it far more steeply than it crosses the air at the bottom, and
+ * gets only about 12 of it. Overhead the two are the same. Past the horizon's column (rays from
+ * higher up that dip below it) the ozone grows with the air in the horizon's proportion. */
+export function ozoneAlong() {
+    const steps = 128;
+    const rows = [];
+    for (let i = 0; i <= steps; i++) {
+        const mu = (i / steps) ** 2;
+        rows.push([rayleighColumnUp(mu), ozoneShellColumn(mu)]);
+    }
+    rows.reverse(); // from overhead (x = 1) to the horizon
+    const [horizonAir, horizonOzone] = rows[rows.length - 1];
+    return (x) => {
+        if (x <= rows[0][0]) return x;
+        if (x >= horizonAir) return x * horizonOzone / horizonAir;
+        let low = 0;
+        let high = rows.length - 1;
+        while (high - low > 1) {
+            const middle = (low + high) >> 1;
+            if (rows[middle][0] <= x) low = middle;
+            else high = middle;
+        }
+        const [x0, o0] = rows[low];
+        const [x1, o1] = rows[high];
+        return o0 + (o1 - o0) * (x - x0) / (x1 - x0);
+    };
+}
+
+// The length of a ray from the ground along cos(zenith angle) mu out to the sphere r km from the
+// Earth's center
+function rayToRadius(mu, r) {
+    const R = EARTH_RADIUS_KM;
+    return -R * mu + Math.sqrt(R * R * mu * mu + r * r - R * R);
+}
+
+// The air molecules' column from the ground along mu to the top of the air, over the vertical one
+function rayleighColumnUp(mu) {
+    const R = EARTH_RADIUS_KM;
+    const H = RAYLEIGH_SCALE_HEIGHT_KM;
+    const length = rayToRadius(mu, R + AIR_TOP_KM);
+    const steps = 800;
+    // finer steps near the ground, where the air is
+    let sum = 0;
+    for (let i = 0; i < steps; i++) {
+        const t0 = (i / steps) ** 2 * length;
+        const t1 = ((i + 1) / steps) ** 2 * length;
+        const t = (t0 + t1) / 2;
+        const h = Math.sqrt(R * R + t * t + 2 * R * t * mu) - R;
+        sum += Math.exp(-h / H) * (t1 - t0);
+    }
+    return sum / (H * (1 - Math.exp(-AIR_TOP_KM / H)));
+}
+
+// The length of a ray from the ground along mu inside the ozone's layer, over the layer's thickness
+function ozoneShellColumn(mu) {
+    const [bottom, top] = OZONE_LAYER;
+    const R = EARTH_RADIUS_KM;
+    return (rayToRadius(mu, R + top) - rayToRadius(mu, R + bottom)) / (top - bottom);
+}
+
 /* The color of the sunlight that gets through air columns x (Rayleigh: the air molecules and
- * the ozone) and y (the haze), as atmosphere.glsl measures them, for every x and y the table
+ * the ozone, ozoneAlong()) and y (the haze), as atmosphere.glsl measures them, for every x and y the table
  * covers: an array of SUNLIGHT_TABLE_SIZE^2 colors, four numbers each (red, green, blue and an
  * unused 1), rows of increasing y. 1, 1, 1 where nothing is taken out; cut off at 0 below. */
 export function sunlightTable(spectra = airSpectra(), weights = spectrumToScreen()) {
     const size = SUNLIGHT_TABLE_SIZE;
+    const ozoneFor = ozoneAlong();
     const data = new Float32Array(size * size * 4);
     const through = new Float64Array(SPECTRUM_SIZE);
     for (let row = 0; row < size; row++) {
@@ -129,8 +200,9 @@ export function sunlightTable(spectra = airSpectra(), weights = spectrumToScreen
         for (let column = 0; column < size; column++) {
             const u = column / (size - 1);
             const x = u < 1 ? SUNLIGHT_SCALE[0] * u / (1 - u) : Infinity;
+            const ozone = Number.isFinite(x) ? ozoneFor(x) : Infinity;
             for (let band = 0; band < SPECTRUM_SIZE; band++) {
-                const depth = (spectra.rayleigh[band] + spectra.ozone[band]) * x + spectra.mie[band] * y;
+                const depth = spectra.rayleigh[band] * x + spectra.ozone[band] * ozone + spectra.mie[band] * y;
                 through[band] = Number.isFinite(depth) ? Math.exp(-depth) : 0;
             }
             const texel = (row * size + column) * 4;
