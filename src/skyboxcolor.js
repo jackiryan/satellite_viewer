@@ -12,7 +12,6 @@
 import * as THREE from 'three';
 import skyVertexShader from './shaders/skybox/skyVertex.glsl';
 import skyFragmentShader from './shaders/skybox/skyFragment.glsl';
-import { saturation } from 'three/tsl';
 
 export class Sky extends THREE.Mesh {
     constructor() {
