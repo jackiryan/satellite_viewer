@@ -496,16 +496,19 @@ float seaSparkle(vec3 dir, float glints, float pixelAngle, int seed, out float p
         peak = glintCount(mean, random.x, random.y) / mean;
         return peak;
     }
-    // the glints of the four cells nearest, each a point at its own place in its cell, the
-    // light of a cell's glints spread over a round spot (in cells) as wide as SEA_GLINT_WIDTH
-    // pixels, whose light comes to a cell's worth in all
+    // the glints of the pixel's cell and the eight around it, each a point at its own place in
+    // its cell, the light of a cell's glints spread over a round spot (in cells) as wide as
+    // SEA_GLINT_WIDTH pixels, whose light comes to a cell's worth in all. A spot is up to two
+    // thirds of a cell wide, so a glint near the far side of the next cell over still reaches
+    // the pixel: the four nearest cells alone cut spots off with straight edges and lost up to
+    // a quarter of the sparse glitter's light.
     float width = SEA_GLINT_WIDTH * pixelAngle / size;
     float spot = 1.0 / (2.0 * PI * width * width * max(mean, 1e-12));
-    ivec2 first = ivec2(floor(at - 0.5));
+    ivec2 first = ivec2(floor(at)) - 1;
     float sum = 0.0;
     peak = 0.0;
-    for (int i = 0; i < 4; i++) {
-        ivec2 cell = first + ivec2(i & 1, i >> 1);
+    for (int i = 0; i < 9; i++) {
+        ivec2 cell = first + ivec2(i % 3, i / 3);
         float moment = sparkleHash(ivec3(cell, -1 - seed)).x;
         vec3 random = sparkleHash(ivec3(cell, seed + 2 * int(floor(seaTime * SEA_SPARKLE_RATE + moment))));
         float count = glintCount(mean, random.x, random.y);
