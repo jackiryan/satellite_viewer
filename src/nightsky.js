@@ -1,7 +1,6 @@
 /* nightsky.js - main source for Star Map Demo (previously called Night Sky Demo) */
 import * as THREE from 'three';
 import GUI from 'lil-gui';
-import { Timer } from 'three/addons/misc/Timer.js';
 import { initSky } from './skyboxcolor.js';
 import { initConstellations } from './constellations.js';
 import { EclipticOverlay } from './ecliptic.js';
@@ -40,7 +39,10 @@ async function init() {
     const gui = new GUI();
     await initSky({ sceneObj: scene, guiObj: gui }).then((sky) => {
         skybox = sky;
-        timer = new Timer();
+        timer = new THREE.Timer();
+        // no time passes while the page is hidden, so the view's glide and the fades don't jump
+        // when it comes back
+        timer.connect(document);
         requestAnimationFrame(animate);
     });
     gui.add(controls, 'resetView').name('Reset View');
