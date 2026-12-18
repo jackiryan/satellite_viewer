@@ -274,11 +274,54 @@ vec3 cloudsOver(vec3 origin, vec3 dir, vec3 sky, vec3 skyThrough, float pixelAng
     return color;
 }
 
-// The sky with its clouds, for the sea's mirror (one step through each layer)
+#ifdef CLOUD_CACHE
+// The clouds drawn once into a picture of the whole sky round the observer, a slice of it
+// every frame (cloudCacheFragment.glsl, skyDome.js: renderClouds), which the sky and the sea's
+// mirror read instead of marching through the clouds for every pixel. Each texel is a line
+// of sight: its columns go round the compass from north through east, its rows from the
+// horizon to the zenith, closest together near the horizon (the elevation goes as the square
+// of the row's share of the way up), where clouds are far away and small. It holds the light
+// the clouds and the air in front of them add (times the sky's exposure, for the precision of
+// half floats in twilight), and the share of the sky behind them that they let through: so
+// the sky behind is still worked out for each pixel, and the clear sky is as sharp as ever.
+uniform sampler2D cloudCache;
+uniform vec2 cloudCacheSize; // its columns and rows
+
+vec2 cloudCacheAt(vec3 dir) {
+    float elevation = asin(clamp(dot(dir, observerUp), 0.0, 1.0));
+    float azimuth = atan(dot(dir, cloudEast), dot(dir, cloudNorth));
+    float row = sqrt(elevation / (0.5 * PI)) * (cloudCacheSize.y - 1.0) + 0.5;
+    return vec2(azimuth / (2.0 * PI), row / cloudCacheSize.y);
+}
+
+// The sky with the clouds in front of it, from the cache, and the share of what is behind
+// them that they let through
+vec3 cloudsFromCache(vec3 dir, vec3 sky, out float through) {
+    vec4 cached = textureLod(cloudCache, cloudCacheAt(dir), 0.0);
+    through = cached.a;
+    return cached.rgb / skyExposure + through * sky;
+}
+#endif
+
+// The share of the Sun's light that gets through the clouds (for its glare): from the cache
+// where there is one, rather than through the noise again for every pixel
+float cloudsOverSun(vec3 origin) {
+#ifdef CLOUD_CACHE
+    return textureLod(cloudCache, cloudCacheAt(sunDirection), 0.0).a;
+#else
+    return cloudThrough(origin, sunDirection);
+#endif
+}
+
+// The sky with its clouds, for the sea's mirror (one step through each layer, or the cache)
 vec3 skyWithClouds(vec3 origin, vec3 dir, float pixelAngle, out vec3 transmittance) {
     vec3 sky = skyFromGround(origin, dir, transmittance);
     float through;
+#ifdef CLOUD_CACHE
+    sky = cloudsFromCache(dir, sky, through);
+#else
     sky = cloudsOver(origin, dir, sky, transmittance, pixelAngle, 1, through);
+#endif
     transmittance *= through;
     return sky;
 }

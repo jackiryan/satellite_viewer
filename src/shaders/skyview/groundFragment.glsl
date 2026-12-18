@@ -368,7 +368,7 @@ void main() {
     vec3 glare = sunGlare(angleBetween(dir, sunDirection)) * skyExposure;
 #ifdef CLOUDS
     if (dot(glare, glare) > 0.0) {
-        glare *= cloudThrough(observerUp * earthRadius, sunDirection);
+        glare *= cloudsOverSun(observerUp * earthRadius);
     }
 #endif
     color = mix(addHighlight(color, glare), color + glare, lightWhiteness(glare));

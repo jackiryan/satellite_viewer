@@ -51,9 +51,13 @@ void main() {
     // they let through: of the stars, of the Sun's disk and, toward the Sun, of its glare
     float clouds = 1.0;
 #ifdef CLOUDS
+#ifdef CLOUD_CACHE
+    sky = cloudsFromCache(dir, sky, clouds);
+#else
     sky = cloudsOver(origin, dir, sky, transmittance, pixelAngle, CLOUD_STEPS, clouds);
+#endif
     if (dot(glare, glare) > 0.0) {
-        glare *= cloudThrough(origin, sunDirection);
+        glare *= cloudsOverSun(origin);
     }
 #endif
     vec3 color = skyHighlights((sky + glare) * skyExposure);

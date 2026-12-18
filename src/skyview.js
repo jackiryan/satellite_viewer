@@ -559,6 +559,7 @@ function animate() {
     // (the clouds drift with the page's clock, as the weather would)
     skyDome.update(camera, observer, sunDirection, sunAltitude, renderer.toneMappingExposure, date.getTime() / 1000);
     skyDome.renderSkyTable(renderer);
+    skyDome.renderClouds(renderer);
     // the sea's waves run on the wall clock, whatever the speed of the page's
     skyDome.updateSea(frameTime / 1000, observer, sunDirection, moonInSky.direction);
     if (skybox !== undefined) {
