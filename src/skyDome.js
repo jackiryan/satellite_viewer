@@ -46,12 +46,14 @@ import {
 import {
     SPECTRUM_SIZE, SUNLIGHT_SCALE, SUNLIGHT_TABLE_SIZE, OZONE_LAYER, airSpectra, spectrumToScreen, sunlightTable
 } from './spectrum.js';
+import { SkyClouds } from './skyClouds.js';
 import { FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
 import skyDomeVertexShader from './shaders/skyview/skyDomeVertex.glsl';
 import skyDomeFragmentShader from './shaders/skyview/skyDomeFragment.glsl';
 import groundFragmentShader from './shaders/skyview/groundFragment.glsl';
 import fullscreenVertexShader from './shaders/common/fullscreenVertex.glsl';
 import skyTableFragmentShader from './shaders/skyview/skyTableFragment.glsl';
+import cloudCacheFragmentShader from './shaders/skyview/cloudCacheFragment.glsl';
 
 // The globe's radius in the scene (earth.js), which the atmosphere model is scaled to
 const EARTH_RADIUS = 5;
@@ -247,6 +249,16 @@ function createSunlightTable(p) {
 const SKY_TABLE_AZIMUTHS = 64;
 const SKY_TABLE_ELEVATIONS = 128;
 
+// The clouds' cache (cloudCacheFragment.glsl, CLOUD_CACHE in clouds.glsl): its columns round
+// the compass and rows from the horizon to the zenith, and how many slices of it, round the
+// compass, are drawn a frame between them. Every slice costs about the same, since each holds
+// lines of sight at every elevation, and the whole is drawn again every CLOUD_CACHE_SLICES
+// frames (half a second at 60 frames a second), which the clouds' drift and the Sun's
+// movement are far too slow to show. Phones get half as many texels each way.
+const CLOUD_CACHE_SIZE = [4096, 1024];
+const CLOUD_CACHE_SIZE_MOBILE = [2048, 512];
+const CLOUD_CACHE_SLICES = 32;
+
 // Four bands of a spectrum at a time, as the shaders take it (SPECTRUM_SIZE / 4 vec4s)
 function spectrumVectors(values) {
     return Array.from({ length: SPECTRUM_SIZE / 4 }, (_, k) => new THREE.Vector4(...Array.from(values).slice(4 * k, 4 * k + 4)));
@@ -259,6 +271,9 @@ export class SkyDome {
         this.parameters = { ...PARAMETERS };
         // The two materials share the atmosphere's uniforms, so they always agree
         this.uniforms = createUniforms(this.parameters);
+        // and the clouds' (skyClouds.js, shaders/skyview/clouds.glsl): none until setClouds
+        this.clouds = new SkyClouds(EARTH_RADIUS, atmosphereShape(EARTH_RADIUS, this.parameters.atmosphereHeightScale).kmToScene);
+        Object.assign(this.uniforms, this.clouds.uniforms);
         this.daylight = true;
         const extensions = renderer?.extensions;
         if (extensions?.has('EXT_color_buffer_float') || extensions?.has('EXT_color_buffer_half_float')) {
@@ -366,7 +381,22 @@ export class SkyDome {
 
         // the longest waves raise the sea into shapes, and the ripples are a pattern, except on
         // phones and Safari (sea.glsl)
-        const air = { MIE_FORWARD_PEAK: this.parameters.mieForwardPeak, ...(this.skyTable ? { SKY_TABLE: '' } : {}) };
+        // (and the clouds, marched through in a few steps, or one on phones: a flat sheet)
+        const air = {
+            MIE_FORWARD_PEAK: this.parameters.mieForwardPeak, ...(this.skyTable ? { SKY_TABLE: '' } : {}),
+            CLOUDS: '', CLOUD_STEPS: mobile ? 1 : 4
+        };
+        if (this.skyTable) {
+            // (the clouds go into their cache, which needs a half-float target as the sky's
+            // table does: a few steps through them on phones too, since only a slice of it
+            // is drawn a frame)
+            this.createCloudCache(mobile, { ...air, CLOUD_STEPS: 4, ...(mobile ? { SKY_SAMPLES: 10 } : {}) });
+            air.CLOUD_CACHE = '';
+            for (const material of [this.skyMaterial, this.groundMaterial]) {
+                material.uniforms.cloudCache = this.uniforms.cloudCache;
+                material.uniforms.cloudCacheSize = this.uniforms.cloudCacheSize;
+            }
+        }
         this.skyMaterial.defines = { ...air };
         this.groundMaterial.defines = {
             ...air, SEA_WAVES: waveCount, SEA_CRESTED_WAVES: CRESTED_WAVE_COUNT, SEA_SHAPED: '',
@@ -429,6 +459,64 @@ export class SkyDome {
         renderer.setRenderTarget(target);
     }
 
+    // The clouds' cache (cloudCacheFragment.glsl), and the pass that draws it
+    createCloudCache(mobile, defines) {
+        const [width, height] = mobile ? CLOUD_CACHE_SIZE_MOBILE : CLOUD_CACHE_SIZE;
+        this.cloudCache = new THREE.WebGLRenderTarget(width, height, {
+            type: THREE.HalfFloatType,
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            wrapS: THREE.RepeatWrapping,
+            depthBuffer: false,
+            generateMipmaps: false
+        });
+        this.cloudCacheSlices = CLOUD_CACHE_SLICES;
+        this.cloudCacheSlice = 0;
+        // drawn whole at the next frame (after the clouds or the observer change)
+        this.cloudCacheStale = true;
+        this.uniforms.cloudCache = new THREE.Uniform(this.cloudCache.texture);
+        this.uniforms.cloudCacheSize = new THREE.Uniform(new THREE.Vector2(width, height));
+        this.cloudCachePass = new FullScreenQuad(new THREE.ShaderMaterial({
+            name: 'CloudCacheShader',
+            // (all the sky's uniforms but the cache itself, which this pass draws into)
+            uniforms: { ...this.uniforms, cloudCache: new THREE.Uniform(null) },
+            defines,
+            vertexShader: fullscreenVertexShader,
+            fragmentShader: cloudCacheFragmentShader,
+            depthTest: false,
+            depthWrite: false
+        }));
+    }
+
+    // Call every frame, after renderSkyTable(): draws the next slice of the clouds' cache, or
+    // all of it after a change; nothing while the sky is clear and the cache already is
+    renderClouds(renderer) {
+        if (!this.cloudCache) {
+            return;
+        }
+        const cover = this.uniforms.cloudCover.value;
+        const clear = cover.x <= 0 && cover.y <= 0 && cover.z <= 0;
+        if (clear && this.cloudCacheClear) {
+            return;
+        }
+        const target = renderer.getRenderTarget();
+        const cache = this.cloudCache;
+        if (this.cloudCacheStale || clear) {
+            cache.scissorTest = false;
+            this.cloudCacheStale = false;
+        } else {
+            const slices = this.cloudCacheSlices;
+            const width = cache.width / slices;
+            cache.scissor.set(this.cloudCacheSlice * width, 0, width, cache.height);
+            cache.scissorTest = true;
+            this.cloudCacheSlice = (this.cloudCacheSlice + 1) % slices;
+        }
+        renderer.setRenderTarget(cache);
+        this.cloudCachePass.render(renderer);
+        renderer.setRenderTarget(target);
+        this.cloudCacheClear = clear;
+    }
+
     // "Hide Daylight": take the air away, to see the stars and satellites as if it were night.
     // The sky, and the Sun's disk drawn in it, are hidden; the page shows the Sun as the
     // satellites page does instead (sun.js).
@@ -436,6 +524,15 @@ export class SkyDome {
         this.daylight = daylight;
         this.sky.visible = daylight;
         this.uniforms.daylight.value = daylight ? 1 : 0;
+        // (the clouds' cache holds their light at the old exposure)
+        this.cloudCacheStale = true;
+    }
+
+    // The clouds: low, middle and high layers, and a map of their coverage round the observer
+    // or none (skyClouds.js)
+    setClouds(layers, map = null) {
+        this.clouds.set(layers, map);
+        this.cloudCacheStale = true;
     }
 
     // The Moon's center and radius in the scene, so its disk can hide the Sun's
@@ -445,9 +542,14 @@ export class SkyDome {
 
     // Call every frame, after the camera has moved. sunDirection is a unit vector in the scene.
     // rendererExposure: the renderer's toneMappingExposure, which the sky's exposure is on top of
-    update(camera, observer, sunDirection, sunAltitude, rendererExposure) {
+    // cloudSeconds: any steady count of seconds, which the clouds drift with
+    update(camera, observer, sunDirection, sunAltitude, rendererExposure, cloudSeconds = 0) {
         this.sky.position.copy(camera.position);
         this.ground.position.copy(camera.position);
+        if (!this.uniforms.observerUp.value.equals(observer.up)) {
+            // (the cache's lines of sight are the observer's, so it is drawn again whole)
+            this.cloudCacheStale = true;
+        }
         this.uniforms.observerUp.value.copy(observer.up);
         this.groundMaterial.uniforms.observerNorth.value.copy(observer.north);
         this.groundMaterial.uniforms.observerEast.value.copy(observer.east);
@@ -466,6 +568,7 @@ export class SkyDome {
         this.groundMaterial.uniforms.nightGround.value =
             1 + (NIGHT_GROUND - 1) * starVisibility(this.daylight ? sunAltitude : -90);
         this.uniforms.sunlitAir.value = this.daylight && sunAltitude > DARK_AIR_ALTITUDE ? 1 : 0;
+        this.clouds.update(observer, cloudSeconds);
     }
 
     // The land below the horizon, as the observer has it now, and the Sun's place round the

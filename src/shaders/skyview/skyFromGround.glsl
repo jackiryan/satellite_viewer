@@ -289,3 +289,7 @@ vec3 sunGlare(float fromSun) {
     vec3 through = sunThrough(airColumnsAt(0.0, max(dot(sunDirection, observerUp), 0.0)));
     return sunColor * through * (showing * GLARE_SHARE * EYE_GLARE * PI / (fromSun * fromSun + SUN_RADIUS * SUN_RADIUS));
 }
+
+#ifdef CLOUDS
+#include ./clouds.glsl;
+#endif

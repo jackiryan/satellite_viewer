@@ -247,6 +247,13 @@ void main() {
     vec2 sunColumns = airColumnsAt(height, max(muSun, 0.0));
     vec3 skylight = skyIrradiance(muSun, sunColumns);
     vec3 sunlight = muSun > 0.0 ? sunThrough(sunColumns) : vec3(0.0);
+#ifdef CLOUDS
+    // under clouds (clouds.glsl): the skylight is what gets through them, and the sunlight is
+    // shaded where the cloud above the land along the Sun's direction is
+    float cloudShade = cloudShadow(observerUp * (earthRadius + eyeHeight) + dir * range);
+    skylight = skylightUnderClouds(skylight, sunlight, muSun);
+    sunlight *= cloudShade;
+#endif
     vec3 color = vec3(0.0);
     if (sea < 1.0) {
         vec3 irradiance = skylight * openSky + (1.0 - openSky) * groundAlbedo * (sunlight * muSun + skylight);
@@ -275,6 +282,9 @@ void main() {
             // (the light of the part of the disk still above the level sea, which has crossed
             // the air along the horizon)
             direct = sunThrough(sunColumns) * (smoothstep(-SUN_RADIUS, SUN_RADIUS, muSun) * sunReaches(range, turns, row, muSun));
+#ifdef CLOUDS
+            direct *= cloudShade;
+#endif
         }
         color = mix(color, seaLight(dir, vec2(east, north), seaRange, grazing, pixelAngle, up, muSun, direct, skylight), sea);
     }
@@ -356,6 +366,11 @@ void main() {
     // and over it all the Sun's glare in the eye, which spills down over the land and the sea
     // under a low Sun as it does over the sky (skyFromGround.glsl)
     vec3 glare = sunGlare(angleBetween(dir, sunDirection)) * skyExposure;
+#ifdef CLOUDS
+    if (dot(glare, glare) > 0.0) {
+        glare *= cloudsOverSun(observerUp * earthRadius);
+    }
+#endif
     color = mix(addHighlight(color, glare), color + glare, lightWhiteness(glare));
 
     gl_FragColor = vec4(color, coverage);
